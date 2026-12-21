@@ -1,0 +1,524 @@
+-- Passo 5: segundo Leon no lugar do parceiro, com as pecas (roupa, cabelo, arma) e a pose que ele manda.
+local status = "clone: aguardando"
+local raiz_go, raiz_tr, pares = nil, nil, {}
+local tr_fonte, pasta = nil, nil
+local alvo, suave, pose_remota, visual_remoto = nil, nil, nil, nil
+local assinatura, frame, ultimo_monte = nil, 0, -1000
+local cache_res = {}
+
+local function L(m) log.info("[coop_clone] " .. m) end
+local function tenta(o, n, ...) local a = {...}; local ok, r = pcall(function() return o:call(n, table.unpack(a)) end); if not ok then L(n .. " falhou: " .. tostring(r)) return nil end; return r end
+
+local function nlerp(q, x, y, z, w, t)
+    if q.x * x + q.y * y + q.z * z + q.w * w < 0 then x, y, z, w = -x, -y, -z, -w end
+    local a, b = q.x + (x - q.x) * t, q.y + (y - q.y) * t
+    local c, d = q.z + (z - q.z) * t, q.w + (w - q.w) * t
+    local n = math.sqrt(a * a + b * b + c * c + d * d)
+    if n < 1e-6 then return q end
+    q.x, q.y, q.z, q.w = a / n, b / n, c / n, d / n
+    return q
+end
+
+-- carrega um arquivo do jogo (mesh ou material) pelo caminho
+local function recurso(caminho, tipo)
+    if not caminho then return nil end
+    if cache_res[caminho] then return cache_res[caminho] end
+    local ok, h = pcall(function()
+        local r = sdk.create_resource(tipo, caminho)
+        if not r then return nil end
+        r = r:add_ref()
+        local hh = r:create_holder(tipo .. "Holder")
+        return hh and hh:add_ref()
+    end)
+    if ok and h then cache_res[caminho] = h; return h end
+    L("nao carregou " .. tostring(caminho) .. " " .. tostring(h))
+    return nil
+end
+
+local mk_fld = sdk.find_type_definition("via.GameObject"):get_method("create(System.String, via.Folder)")
+local function criar(nome)
+    local go = mk_fld:call(nil, nome, pasta)
+    if not go then return nil end
+    go = go:add_ref(); go:call(".ctor")
+    return go
+end
+
+-- v57: peca do parceiro que nao carrega no seu jogo fica marcada aqui; no lugar dela entra a sua peca do mesmo tipo
+local falhou = {}
+local function por_mesh(go, p)
+    local m = tenta(go, "createComponent(System.Type)", sdk.typeof("via.render.Mesh"))
+    if not m then return false end
+    m = m:add_ref(); m:call(".ctor()")
+    local h = recurso(p.m, "via.render.MeshResource")
+    if not h then falhou[p.n .. "|" .. p.m] = true; pcall(function() go:call("set_DrawSelf", false) end); return false end
+    tenta(m, "setMesh", h)
+    local mt = recurso(p.mt or p.m:gsub("%.mesh$", ".mdf2"), "via.render.MeshMaterialResource")
+    if mt then tenta(m, "set_Material", mt) end
+    return m
+end
+
+-- v57: liga/desliga as partes da malha igual ao parceiro (qual mira, qual acessorio).
+-- Repete algumas vezes logo depois de criar, porque a malha pode ainda estar carregando.
+local function aplicar_bits(c, p)
+    if not c.mesh then return end
+    local pe, me = p.pe or "", p.me or ""
+    if c.pe == pe and c.me == me then
+        if (c.bits_vezes or 0) >= 4 or frame - (c.bits_em or 0) < 20 then return end
+    else
+        c.bits_vezes = 0
+    end
+    local velho_pe, velho_me = c.pe or "", c.me or ""
+    pcall(function()
+        local n = math.max(#pe, #velho_pe)
+        for i = 1, n do c.mesh:call("setPartsEnable", i - 1, pe:sub(i, i) ~= "0") end
+        n = math.max(#me, #velho_me)
+        for i = 1, n do c.mesh:call("setMaterialsEnable", i - 1, me:sub(i, i) ~= "0") end
+    end)
+    c.pe, c.me, c.bits_em, c.bits_vezes = pe, me, frame, (c.bits_vezes or 0) + 1
+end
+
+-- troca as pecas do parceiro que nao carregaram pelas suas do mesmo tipo (ou tira, se voce nao tem)
+local function trocar_falhas(v)
+    local tem = false
+    for _, p in ipairs(v) do if falhou[p.n .. "|" .. p.m] then tem = true; break end end
+    if not tem then return v end
+    local meus = {}
+    for _, p in ipairs(coop_meu_visual or {}) do meus[p.n] = p end
+    local r = {}
+    for _, p in ipairs(v) do
+        if falhou[p.n .. "|" .. p.m] then
+            local q = meus[p.n]
+            -- v58: arma que voce nao tem (DLC): usa a arma comum da mesma familia (ex.: wp4004 -> wp4000)
+            local fam = p.n:match("^(wp%d%d)%d%d$")
+            if not q and fam and not p.pai then
+                local base_n = fam .. "00"
+                local m2 = p.m:gsub(p.n, base_n)
+                if base_n ~= p.n and not falhou[p.n .. "|" .. m2] then
+                    q = { n = p.n, m = m2, mt = m2:gsub("%.mesh$", ".mdf2"), s = p.s, pj = p.pj, lp = p.lp, lr = p.lr }
+                end
+            end
+            if q and not falhou[q.n .. "|" .. q.m] then r[#r + 1] = q end
+        else
+            r[#r + 1] = p
+        end
+    end
+    return r
+end
+
+local function apagar_velhos()
+    local cena = sdk.call_native_func(sdk.get_native_singleton("via.SceneManager"), sdk.find_type_definition("via.SceneManager"), "get_CurrentScene()")
+    for _ = 1, 20 do
+        local velho = cena and cena:call("findGameObject(System.String)", "coop_parceiro")
+        if not velho then break end
+        pcall(function() velho:call("set_DrawSelf", false) end)
+        pcall(function() velho:call("set_Name", "coop_apagado") end)
+    end
+end
+
+local function mapear()
+    local fj = tr_fonte:call("get_Joints"); local dj = raiz_tr:call("get_Joints")
+    if not fj or not dj then return end
+    local por_nome = {}
+    for i, j in ipairs(fj:get_elements()) do por_nome[j:call("get_Name")] = { j, i } end
+    pares = {}
+    for _, j in ipairs(dj:get_elements()) do
+        local s = por_nome[j:call("get_Name")]
+        if s then table.insert(pares, { s[1], j, s[2] }) end
+    end
+end
+
+-- monta o segundo Leon aos poucos: o esqueleto fica, so as pecas que mudaram sao trocadas
+local criadas = {}      -- criadas[chave] = { go, tr, visto }
+local raiz_c, teste_visual = nil, nil
+local base_atual = nil
+local pasta_montagem = nil
+
+local function apagar(go)
+    pcall(function() go:call("set_DrawSelf", false) end)
+end
+
+local function posicionar(tr, p, c)
+    if p.s then return end
+    -- v70: a peca so e reposicionada quando a junta, a posicao ou a rotacao mudaram desde a ultima vez
+    -- (antes eram 5 chamadas ao jogo por peca a cada 2 quadros, mesmo com tudo igual)
+    if c then
+        local lp, lr = p.lp or {}, p.lr or {}
+        local k = string.format("%s|%s,%s,%s|%s,%s,%s,%s", tostring(p.pj), tostring(lp[1]), tostring(lp[2]), tostring(lp[3]),
+            tostring(lr[1]), tostring(lr[2]), tostring(lr[3]), tostring(lr[4]))
+        if c.pos_chave == k and frame - (c.pos_em or 0) < 60 then return end
+        c.pos_chave, c.pos_em = k, frame
+    end
+    if p.pj and p.pj ~= "" then
+        local atual = tr:call("get_ParentJoint")
+        if atual ~= p.pj then tenta(tr, "set_ParentJoint", p.pj) end
+    end
+    local lp, lr = tr:call("get_LocalPosition"), tr:call("get_LocalRotation")
+    if p.lp then lp.x, lp.y, lp.z = p.lp[1], p.lp[2], p.lp[3]; tr:call("set_LocalPosition", lp) end
+    if p.lr then lr.x, lr.y, lr.z, lr.w = p.lr[1], p.lr[2], p.lr[3], p.lr[4]; tr:call("set_LocalRotation", lr) end
+end
+
+local function montar_raiz(base)
+    apagar_velhos()
+    for _, c in pairs(criadas) do apagar(c.go) end
+    criadas, pares = {}, {}
+    raiz_go = criar("coop_parceiro")
+    raiz_tr = raiz_go:call("get_Transform")
+    raiz_c = { go = raiz_go, mesh = por_mesh(raiz_go, base) or nil, criado = frame, n = base.n, m = base.m }
+    local mot = tenta(raiz_go, "createComponent(System.Type)", sdk.typeof("via.motion.Motion"))
+    if mot then
+        mot = mot:add_ref(); mot:call(".ctor()")
+        local layer = sdk.create_instance("via.motion.TreeLayer")
+        if layer then layer = layer:add_ref(); layer:call(".ctor"); tenta(mot, "setLayerCount", 1); tenta(mot, "setLayer", 0, layer) end
+    end
+    if suave then raiz_tr:call("set_Position", Vector3f.new(suave.x, suave.y, suave.z)) end
+    base_atual = base.m
+    pasta_montagem = pasta and pasta:get_address()
+end
+
+-- Corpo de verdade: o proprio jogo monta um segundo Leon (com colisao, dano etc.).
+-- Ele vem sem roupa/cabeca; as pecas do parceiro sao penduradas nele.
+local pedido_corpo_em = nil
+local function procurar_corpo_real()
+    local cm = sdk.get_managed_singleton("chainsaw.CharacterManager")
+    local meu = cm:call("getPlayerContextRef"):call("get_BodyGameObject")
+    local scene = sdk.call_native_func(sdk.get_native_singleton("via.SceneManager"), sdk.find_type_definition("via.SceneManager"), "get_CurrentScene()")
+    local p2 = scene:call("findGameObject(System.String)", "Player 2")
+    if p2 then return p2 end
+    local comps = scene:call("findComponents(System.Type)", sdk.typeof("via.motion.Motion"))
+    for _, c in ipairs(comps and comps:get_elements() or {}) do
+        local go = c:call("get_GameObject")
+        if go and go:call("get_Name") == "ch0a0z0_body" and go:get_address() ~= meu:get_address() then return go end
+    end
+    return nil
+end
+
+local function usar_corpo_real()
+    local go = procurar_corpo_real()
+    if not go then
+        if not pedido_corpo_em or frame - pedido_corpo_em > 600 then
+            local cm = sdk.get_managed_singleton("chainsaw.CharacterManager")
+            local id = cm:call("getPlayerContextRef"):call("get_SpawnerID")
+            local novo = id:call("MemberwiseClone") or id
+            pcall(function() novo:set_field("_Index", (id:get_field("_Index") or 0) + 777) end)
+            pcall(function() cm:call("requestCreateBody(chainsaw.ContextID, chainsaw.CharacterKindID, chainsaw.CharacterUsePurposeFlag, System.Action`1<System.ValueTuple`2<System.Int32,via.GameObject>>)", novo, 100000, 2, nil) end)
+            pedido_corpo_em = frame
+            L("pedi o corpo do Player 2")
+        end
+        return false
+    end
+    go = go:add_ref()
+    pcall(function() go:call("set_Name", "Player 2") end)
+    -- desliga o "cerebro" de animacao para ele so repetir o parceiro (mesma ideia do mod do claybtv)
+    pcall(function()
+        for _, comp in ipairs(go:call("get_Components"):get_elements()) do
+            if comp:get_type_definition():get_full_name() == "via.motion.MotionFsm2" then
+                for _, li in ipairs({ 0, 1, 2, 3, 4, 5 }) do
+                    pcall(function() local layer = comp:call("getLayer", li); if layer then layer:call("set_MotionFsm2Resource", nil) end end)
+                end
+            end
+        end
+    end)
+    -- desliga o que mexe nele sozinho: animacao propria, fisica de andar, grudar no chao.
+    -- Assim a posicao e a pose vem so do parceiro.
+    local desligar = {
+        ["via.motion.Motion"] = true, ["via.motion.ActorMotion"] = true, ["via.motion.MotionFsm2"] = true,
+        ["via.motion.MotionJackFsm2"] = true, ["via.physics.CharacterController"] = true,
+        ["chainsaw.GroundAdsorber"] = true, ["chainsaw.InertiaMoveController"] = true,
+        ["chainsaw.AutoWalkCharacter"] = true, ["chainsaw.CharacterControllerSupporter"] = true,
+    }
+    local n_off = 0
+    pcall(function()
+        for _, comp in ipairs(go:call("get_Components"):get_elements()) do
+            if desligar[comp:get_type_definition():get_full_name()] then
+                pcall(function() comp:call("set_Enabled", false); n_off = n_off + 1 end)
+            end
+        end
+    end)
+    L("componentes desligados no Player 2: " .. n_off)
+    pcall(function()
+        local f = go:call("get_Folder")
+        L(string.format("Player 2: UpdateSelf=%s Update=%s DrawSelf=%s pasta=%s ativa=%s pai=%s",
+            tostring(go:call("get_UpdateSelf")), tostring(go:call("get_Update")), tostring(go:call("get_DrawSelf")),
+            tostring(f and f:call("get_Name")), tostring(f and f:call("get_Active")),
+            tostring(go:call("get_Transform"):call("get_Parent"))))
+    end)
+    raiz_go, raiz_tr, pares = go, go:call("get_Transform"), {}
+    for _, cc in pairs(criadas) do pcall(function() cc.go:call("set_DrawSelf", false) end) end
+    criadas = {}
+    pasta_montagem = pasta and pasta:get_address()
+    if suave then raiz_tr:call("set_Position", Vector3f.new(suave.x, suave.y, suave.z)) end
+    L("usando corpo de verdade: Player 2")
+    return true
+end
+
+-- v57: 3 s depois de criar, confere se a malha realmente entrou; se nao, marca como falha (entra a sua no lugar)
+local function conferir_carregou(c)
+    if c.conferido or not c.criado or frame - c.criado < 60 then return end
+    c.conferido = true
+    -- v59: arquivo que nao existe no seu jogo (ex.: arma de DLC que voce nao tem) fica com 0 materiais
+    -- e nunca fica pronto; um arquivo que existe fica pronto em menos de meio segundo (diag 20/12)
+    local ok, mm = pcall(function()
+        return c.mesh and ((c.mesh:call("get_MaterialNum") or 0) > 0 or c.mesh:call("get_MaterialReady") == true)
+    end)
+    if not (ok and mm) and c.n and c.m then
+        falhou[c.n .. "|" .. c.m] = true
+        pcall(function() c.go:call("set_DrawSelf", false) end)
+        L("peca nao apareceu, usando a sua no lugar: " .. c.n)
+    end
+end
+
+local function sincronizar(v)
+    v = trocar_falhas(v)
+    local base = nil
+    for _, p in ipairs(v) do if p.n == "body" then base = p end end
+    if not base then for _, p in ipairs(v) do if p.s then base = p; break end end end
+    if not base then status = "clone: sem corpo na lista"; return end
+    -- (teste do corpo de verdade desligado: o jogo deixa esse corpo congelado numa pasta inativa)
+    if base.m ~= base_atual or not raiz_tr then montar_raiz(base) end
+    if raiz_c then aplicar_bits(raiz_c, base); conferir_carregou(raiz_c) end
+    local por_n = {}
+    for _, p in ipairs(v) do
+        if p ~= base and not falhou[p.n .. "|" .. p.m] then
+            local chave = p.n .. "|" .. p.m
+            local c = criadas[chave]
+            if not c then
+                local go = criar("coop_parceiro_" .. p.n)
+                local mesh = go and por_mesh(go, p)
+                if mesh then
+                    local tr = go:call("get_Transform")
+                    tenta(tr, "set_Parent", raiz_tr)
+                    if p.s then tenta(tr, "set_SameJointsConstraint", true) end
+                    c = { go = go, tr = tr, mesh = mesh, criado = frame, n = p.n, m = p.m }
+                    criadas[chave] = c
+                    L("peca nova " .. p.n)
+                end
+            end
+            if c then
+                -- v57: peca de dentro da arma (mira laser etc.) fica presa na copia da arma
+                local pai_tr = p.pai and por_n[p.pai] and por_n[p.pai].tr or raiz_tr
+                if c.pai_tr ~= pai_tr then tenta(c.tr, "set_Parent", pai_tr); c.pai_tr = pai_tr; c.pos_chave = nil end
+                c.visto = frame; posicionar(c.tr, p, c); aplicar_bits(c, p); conferir_carregou(c)
+                por_n[p.n] = c
+            end
+        end
+    end
+    -- some com a peca so se ela faltou por mais de meio segundo (evita piscar)
+    local n = 1
+    for chave, c in pairs(criadas) do
+        if frame - (c.visto or 0) > 30 then
+            if not c.escondida then pcall(function() c.go:call("set_DrawSelf", false) end); c.escondida = true end
+        else
+            if c.escondida then pcall(function() c.go:call("set_DrawSelf", true) end); c.escondida = false end
+            n = n + 1
+        end
+    end
+    status = "clone: " .. n .. " pecas"
+end
+local f11_antes = false
+re.on_frame(function()
+    frame = frame + 1
+    -- v59: F11 liga/desliga o teste de arma de DLC (so com o parceiro de mentira do F9)
+    local f11 = reframework:is_key_down(0x7A)
+    if f11 and not f11_antes and coop_parceiro_teste then coop_teste_dlc = not coop_teste_dlc end
+    f11_antes = f11
+    if coop_parceiro_teste then
+        local trocas = {}
+        for chave in pairs(falhou) do
+            local fam = chave:match("^(wp%d%d)99|")
+            if fam then trocas[#trocas + 1] = fam .. "99 -> " .. fam .. "00" end
+        end
+        draw.text(coop_teste_dlc and ("teste DLC ligado (F11 desliga): " .. (#trocas > 0 and table.concat(trocas, ", ") or "esperando..."))
+            or "F11: testar arma de DLC no boneco", 20, 230, 0xFF66DDFF)
+    end
+    local ok, e = pcall(function()
+        local cm = sdk.get_managed_singleton("chainsaw.CharacterManager")
+        local ctx = cm and cm:call("getPlayerContextRef")
+        local corpo = ctx and ctx:call("get_BodyGameObject")
+        if not corpo then return end
+        tr_fonte = corpo:call("get_Transform")
+        pasta = corpo:call("get_Folder")
+        -- mudou de area: o jogo pode ter apagado a copia junto com a area antiga, entao esquece tudo
+        if raiz_tr and pasta and pasta:get_address() ~= pasta_montagem then
+            raiz_go, raiz_tr, pares, criadas, base_atual = nil, nil, {}, {}, nil
+            L("area mudou, remontando")
+        end
+
+        if frame % 2 == 0 then
+            -- v53: usa o pacote que o posicao.lua ja leu, em vez de abrir o arquivo de novo
+            local r = coop_ler_remoto and coop_ler_remoto() or json.load_file("coop/remote.json")
+            if r and r.x then
+                alvo = { x = r.x, y = r.y, z = r.z }
+                if r.jr and r.jp then pose_remota = r end
+                if r.v and #r.v > 0 then visual_remoto = r.v end
+                if r.t and r.t ~= ultimo_t_clone then ultimo_t_clone, visto_clone = r.t, os.clock() end
+            end
+        end
+        if not alvo then status = "clone: sem dados do parceiro"; return end
+        -- v40: parceiro sem mandar nada ha 3 s (desconectou ou arquivo velho): esconde o boneco dele
+        -- F9 do modo teste: mostra o boneco parado no ponto do parceiro de mentira
+        if coop_parceiro_teste then alvo = coop_parceiro_teste end
+        local parado = not coop_parceiro_teste and (not visto_clone or os.clock() - visto_clone > 3)
+        if parado then
+            if not clone_oculto then
+                for _, c in pairs(criadas) do pcall(function() c.go:call("set_DrawSelf", false) end); c.escondida = true end
+                if raiz_go then pcall(function() raiz_go:call("set_DrawSelf", false) end) end
+                clone_oculto = true
+            end
+            status = "clone: escondido (parceiro sem dados)"
+            return
+        elseif clone_oculto then
+            if raiz_go then pcall(function() raiz_go:call("set_DrawSelf", true) end) end
+            clone_oculto = false
+        end
+        if not suave then suave = { x = alvo.x, y = alvo.y, z = alvo.z } end
+        suave.x = suave.x + (alvo.x - suave.x) * 0.2
+        suave.y = suave.y + (alvo.y - suave.y) * 0.2
+        suave.z = suave.z + (alvo.z - suave.z) * 0.2
+
+        -- parceiro com versao antiga nao manda as pecas: usa as suas
+        local v = visual_remoto
+        -- v43: roupa diferente da sua pode nao estar carregada no seu jogo e o boneco fica invisivel;
+        -- com a opcao do F10 ligada, o parceiro aparece com as suas pecas
+        if frame % 2 == 0 then
+            -- v53: a lista das suas pecas vem pronta do posicao.lua (antes percorria o corpo todo a cada 2 quadros)
+            -- v57: o padrao agora e a roupa e as armas DO PARCEIRO; a opcao do F10 so liga se der problema.
+            -- No teste sozinho (F9) o boneco congela o visual que voce tinha ao apertar F9:
+            -- depois troque de arma, mira ou roupa e ele deve continuar com o visual antigo.
+            if coop_parceiro_teste then
+                teste_visual = teste_visual or coop_meu_visual
+                v = teste_visual or v
+                -- v59: F11 no teste sozinho finge que as armas do boneco sao de DLC que voce nao tem
+                -- (troca o arquivo por um que nao existe, ex.: wp4000 -> wp4099). Ele deve segurar a arma comum.
+                if coop_teste_dlc and v then
+                    local f = {}
+                    for _, p in ipairs(v) do
+                        local fam = p.n:match("^(wp%d%d)%d%d$")
+                        if fam and not p.pai then
+                            local falso = fam .. "99"
+                            f[#f + 1] = { n = falso, m = (p.m:gsub(p.n, falso)), s = p.s, pj = p.pj, lp = p.lp, lr = p.lr }
+                        elseif not p.pai then
+                            f[#f + 1] = p
+                        end
+                    end
+                    v = f
+                end
+            else
+                teste_visual = nil
+            end
+            if not v then
+                v = coop_meu_visual or (pecas_visiveis and pecas_visiveis(tr_fonte)) or v
+            elseif coop_roupa_minha == true and not coop_parceiro_teste and coop_meu_visual then
+                -- v58: a opcao troca so a ROUPA pela sua; as armas continuam as que ele esta usando
+                local mix = {}
+                for _, p in ipairs(coop_meu_visual) do if not (p.n:find("^wp") or p.pai) then mix[#mix + 1] = p end end
+                for _, p in ipairs(v) do if p.n:find("^wp") or p.pai then mix[#mix + 1] = p end end
+                v = mix
+            end
+            if v then sincronizar(v) end
+        end
+        if not raiz_tr then return end
+        if #pares == 0 and frame % 30 == 0 then mapear() end
+
+        raiz_tr:call("set_Position", Vector3f.new(suave.x, suave.y, suave.z))
+        if pose_remota and pose_remota.r then
+            local a = pose_remota.r
+            raiz_tr:call("set_Rotation", nlerp(raiz_tr:call("get_Rotation"), a[1], a[2], a[3], a[4], 0.25))
+        else
+            raiz_tr:call("set_Rotation", tr_fonte:call("get_Rotation"))
+        end
+    end)
+    if not ok then status = "clone erro: " .. tostring(e) end
+    if not coop_hud_limpo then draw.text(status .. "  juntas=" .. #pares .. (visual_remoto and "  (pecas do parceiro)" or "  (suas pecas)"), 20, 60, 0xFF00FF00) end
+end)
+
+-- A pose fica guardada aqui (o jogo zera as juntas da copia todo quadro,
+-- por isso a suavizacao parte do que guardamos, nao do que esta na junta).
+local estado = {}   -- estado[k] = {x,y,z,w, px,py,pz}
+local ultimo_quadro_pose = -1
+local q_tmp, v_tmp = nil, nil
+-- v70: guarda os metodos da junta uma vez so. Chamar pelo nome ("set_LocalRotation") faz o
+-- REFramework procurar o metodo de novo em cada chamada, e aqui sao centenas por quadro.
+-- Se der erro na primeira vez, volta para o jeito antigo.
+local J_setRot, J_setPos, J_getRot, J_getPos = nil, nil, nil, nil
+pcall(function()
+    local tj = sdk.find_type_definition("via.Joint")
+    J_setRot, J_setPos = tj:get_method("set_LocalRotation"), tj:get_method("set_LocalPosition")
+    J_getRot, J_getPos = tj:get_method("get_LocalRotation"), tj:get_method("get_LocalPosition")
+end)
+if not (J_setRot and J_setPos and J_getRot and J_getPos) then J_setRot, J_setPos, J_getRot, J_getPos = nil, nil, nil, nil end
+local metodos_ok = nil -- nil = ainda nao testou, true = funciona, false = usa o jeito antigo
+
+local function avancar_pose()
+    local pr = pose_remota
+    if not pr then return end
+    local t = 0.3
+    for _, p in ipairs(pares) do
+        local k = p[3]
+        local x, y, z, w = pr.jr[k*4-3], pr.jr[k*4-2], pr.jr[k*4-1], pr.jr[k*4]
+        if x then
+            local s = estado[k]
+            if not s then
+                s = { x = x, y = y, z = z, w = w, px = pr.jp[k*3-2], py = pr.jp[k*3-1], pz = pr.jp[k*3] }
+                estado[k] = s
+            else
+                nlerp(s, x, y, z, w, t)
+                s.px = s.px + (pr.jp[k*3-2] - s.px) * t
+                s.py = s.py + (pr.jp[k*3-1] - s.py) * t
+                s.pz = s.pz + (pr.jp[k*3] - s.pz) * t
+            end
+        end
+    end
+end
+
+local function copiar_pose_rapido()
+    for _, p in ipairs(pares) do
+        local s = pose_remota and estado[p[3]]
+        local j = p[2]
+        if s then
+            if not q_tmp then q_tmp, v_tmp = J_getRot:call(j), J_getPos:call(j) end
+            local q, v = q_tmp, v_tmp
+            q.x, q.y, q.z, q.w = s.x, s.y, s.z, s.w
+            J_setRot:call(j, q)
+            v.x, v.y, v.z = s.px, s.py, s.pz
+            J_setPos:call(j, v)
+        else
+            J_setRot:call(j, J_getRot:call(p[1]))
+            J_setPos:call(j, J_getPos:call(p[1]))
+        end
+    end
+end
+
+local function copiar_pose()
+    if #pares == 0 then return end
+    pcall(function()
+        if pose_remota and ultimo_quadro_pose ~= frame then
+            ultimo_quadro_pose = frame
+            avancar_pose()
+        end
+        -- v70: jeito rapido (metodos guardados); se falhar uma vez, fica no jeito antigo
+        if J_setRot and metodos_ok ~= false then
+            local okr, er = pcall(copiar_pose_rapido)
+            if okr then metodos_ok = true; return end
+            metodos_ok = false
+            L("pose rapida falhou, voltando ao jeito antigo: " .. tostring(er))
+        end
+        for _, p in ipairs(pares) do
+            local s = pose_remota and estado[p[3]]
+            if s then
+                -- v53: reaproveita o mesmo valor de rotacao e posicao para todas as juntas
+                -- (antes lia cada junta so para ter onde escrever: metade das chamadas ao jogo)
+                if not q_tmp then q_tmp, v_tmp = p[2]:call("get_LocalRotation"), p[2]:call("get_LocalPosition") end
+                local q, v = q_tmp, v_tmp
+                q.x, q.y, q.z, q.w = s.x, s.y, s.z, s.w
+                p[2]:call("set_LocalRotation", q)
+                v.x, v.y, v.z = s.px, s.py, s.pz
+                p[2]:call("set_LocalPosition", v)
+            else
+                p[2]:call("set_LocalRotation", p[1]:call("get_LocalRotation"))
+                p[2]:call("set_LocalPosition", p[1]:call("get_LocalPosition"))
+            end
+        end
+    end)
+end
+re.on_pre_application_entry("LateUpdateBehavior", copiar_pose)
+re.on_pre_application_entry("PrepareRendering", copiar_pose)
