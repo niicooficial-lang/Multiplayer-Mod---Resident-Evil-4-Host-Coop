@@ -31,19 +31,62 @@ end
 -- coop_remoto_seq aumenta quando chega um pacote novo do parceiro (o campo t mudou).
 coop_remoto, coop_remoto_seq = nil, 0
 local remoto_lido_em, remoto_t = nil, nil
+-- v79: o exe (v79+) grava remote_n.json (so um contador) depois de cada pacote novo. Este arquivo pequeno e lido
+-- todo quadro e o remote.json (grande, ~7 KB) so quando o contador muda. Antes o remote.json era lido e
+-- interpretado todo quadro, mesmo sem pacote novo (uns 0,35 ms por quadro). Com exe antigo (sem contador),
+-- ou contador parado por mais de 0,25 s, le o remote.json como antes.
+local n_ultimo, n_lido_em, n_falhas, n_desligado_ate = nil, -10, 0, -1
+local function contador_mudou()
+    local agora = os.clock()
+    if agora < n_desligado_ate then return true end
+    local c = json.load_file("coop/remote_n.json")
+    if not (c and c.n) then
+        n_falhas = n_falhas + 1
+        if n_falhas >= 5 then n_falhas, n_desligado_ate = 0, agora + 10 end
+        return true
+    end
+    n_falhas = 0
+    if c.n ~= n_ultimo or agora - n_lido_em > 0.25 then return true, c.n end
+    return false
+end
 local function ler_arquivo_remoto()
+    local mudou, n_novo = contador_mudou()
+    if coop_remoto and not mudou then remoto_lido_em = os.clock(); return coop_remoto end
     local r = json.load_file("coop/remote.json")
     remoto_lido_em = os.clock()
     -- arquivo pela metade (o exe estava gravando): fica com o ultimo pacote bom
     if r then
+        if n_novo then n_ultimo, n_lido_em = n_novo, os.clock() end -- v79: so marca o contador com o pacote lido inteiro
         coop_remoto = r
-        if r.t ~= remoto_t then remoto_t = r.t; coop_remoto_seq = coop_remoto_seq + 1 end
+        -- v74: coop_remoto_chegou = hora (os.clock) em que o pacote novo chegou; o boneco usa para prever o movimento
+        if r.t ~= remoto_t then remoto_t = r.t; coop_remoto_seq = coop_remoto_seq + 1; coop_remoto_chegou = os.clock() end
     end
     return coop_remoto
 end
 function coop_ler_remoto()
     if not remoto_lido_em or os.clock() - remoto_lido_em > 0.1 then return ler_arquivo_remoto() end
     return coop_remoto
+end
+
+-- v80: Reset automatico. Quando o jogo aplica um save carregado (CampaignManager.onApplyLoadedGameSaveData), os
+-- scripts do co-op esquecem o que era da partida anterior (inimigos, sons, animais, armadilhas, marcas, boneco),
+-- como o "Reset scripts" do REFramework fazia, uns 2 s depois que o Leon aparece. Cada script registra o que zerar
+-- em coop_ao_carregar. Opcoes, personagem escolhido, itens a receber e a lista de portas (so zera em jogo novo) ficam.
+coop_ao_carregar = coop_ao_carregar or {}
+local save_carregado_em, aviso_reset_ate, leon_voltou_em = nil, 0, nil
+pcall(function()
+    local t = sdk.find_type_definition("chainsaw.CampaignManager")
+    for _, mm in ipairs(t:get_methods()) do
+        if mm:get_name() == "onApplyLoadedGameSaveData" then
+            sdk.hook(mm, function(args) end, function(r) save_carregado_em, leon_voltou_em = os.clock(), nil; return r end)
+        end
+    end
+end)
+local function reset_automatico()
+    for _, f in ipairs(coop_ao_carregar) do pcall(f) end
+    alvo, suave = nil, nil
+    aviso_reset_ate = os.clock() + 4
+    pcall(function() log.info("[coop] save carregado: estado do co-op reiniciado (" .. #coop_ao_carregar .. " scripts)") end)
 end
 
 local function tentar(obj, nome)
@@ -135,8 +178,16 @@ re.on_frame(function()
         if not cm then status = "CharacterManager nao encontrado"; return end
         local ctx = tentar(cm, "getPlayerContextRef")
         local pos = ctx and tentar(ctx, "get_Position")
-        if not pos then status = "jogador nao carregado"; return end
+        if not pos then status = "jogador nao carregado"; leon_voltou_em = nil; return end
         status = string.format("Leon: X %.2f  Y %.2f  Z %.2f", pos.x, pos.y, pos.z)
+        -- v80: Leon de volta depois do save carregado: espera 2 s com ele na tela e zera o estado do co-op
+        if save_carregado_em then
+            leon_voltou_em = leon_voltou_em or os.clock()
+            if os.clock() - leon_voltou_em > 2 and os.clock() - save_carregado_em > 2 then
+                save_carregado_em, leon_voltou_em = nil, nil
+                reset_automatico()
+            end
+        end
 
         if frame % 2 == 0 then
             -- passo 5: manda tambem a rotacao do corpo e a pose (juntas do esqueleto)
@@ -159,8 +210,10 @@ re.on_frame(function()
                     pacote.jr, pacote.jp = jr, jp
                 end
                 -- pecas visiveis (roupa, cabelo, cabeca, arma na mao), recalculadas a cada 30 quadros
-                if not visual or frame % 10 == 0 then visual = pecas_visiveis(tr) end
-                pacote.v = visual
+                -- v79: a lista vai no pacote so quando e recalculada (1 a cada 5 pacotes); o boneco do parceiro
+                -- guarda a ultima que recebeu. O pacote fica ~25% menor para gravar, mandar e ler.
+                local visual_novo = not visual or frame % 10 == 0
+                if visual_novo then visual = pecas_visiveis(tr); pacote.v = visual end
                 coop_meu_visual = visual -- v53: o coop_clone3 usa esta lista em vez de percorrer o corpo de novo
             end
             if coop_lista_inimigos then pacote.e = coop_lista_inimigos() end
@@ -170,7 +223,10 @@ re.on_frame(function()
             -- v53: campos extras de outros scripts (sn = sons do coop_som, gr = granadas do coop_granadas)
             if coop_extras then for k, f in pairs(coop_extras) do local okx, vx = pcall(f); if okx then pacote[k] = vx end end end
             if coop_meu_nome and #coop_meu_nome > 0 then pacote.nm = coop_meu_nome end
-            json.dump_file("coop/local.json", pacote)
+            json.dump_file("coop/local.json", pacote, -1) -- v79: sem recuo (13 KB -> 6 KB; o exe tirava os espacos depois)
+        end
+        -- v74: le o pacote do parceiro em todo quadro (antes a cada 2): o boneco recebe o movimento ate 1 quadro antes
+        do
             local r = ler_arquivo_remoto()
             if r and r.x then alvo = { x = r.x, y = r.y, z = r.z } end
             if r and r.t and r.t ~= ultimo_t then ultimo_t, visto_em = r.t, os.clock() end
@@ -223,6 +279,9 @@ re.on_frame(function()
         end
     end)
     if not ok then status = "erro: " .. tostring(err) end
+    if os.clock() < aviso_reset_ate then
+        draw.text(coop_idioma == "en" and "Save loaded: co-op state reset" or "Save carregado: co-op reiniciado", 20, 60, 0xC0FFB060)
+    end
     if coop_hud_limpo then
         -- tela limpa: uma linha so, com a distancia do parceiro e o ping
         local linha = parceiro_dist and string.format(coop_idioma == "en" and "Partner: %.1f m" or "Parceiro: %.1f m", parceiro_dist) or (coop_idioma == "en" and "Partner: --" or "Parceiro: --")

@@ -264,6 +264,25 @@ end
 
 -- liga as juntas do Leon as do corpo novo pelo nome; guarda a posicao "de fabrica" de cada junta do corpo novo
 local leon_quadril_ref = nil
+-- v77: juntas do braco e da mao (ombro ate a ponta dos dedos)
+local function e_do_braco(n)
+    if type(n) ~= "string" or not n:find("^[LR]_") then return false end
+    for _, k in ipairs({ "Shoulder", "UpperArm", "Forearm", "Hand", "Wep", "Thumb", "IndexF", "MiddleF", "RingF", "PinkyF", "Palm" }) do
+        if n:find(k, 3, true) then return true end
+    end
+    return false
+end
+-- opcoes da v77 (ficam em coop/troca_opcoes.json): braco igual ao do Leon e quanto abrir os bracos por personagem
+local troca_op = { braco_leon = true, abrir = { krauser = 8 } }
+pcall(function()
+    local a = json.load_file("coop/troca_opcoes.json")
+    if type(a) == "table" then
+        if a.braco_leon ~= nil then troca_op.braco_leon = a.braco_leon and true or false end
+        if type(a.abrir) == "table" then troca_op.abrir = a.abrir end
+        if a.apoio ~= nil then troca_op.apoio = a.apoio and true or false end
+    end
+end)
+local function salvar_troca_op() pcall(json.dump_file, "coop/troca_opcoes.json", troca_op) end
 -- quaternion {x,y,z,w}: a * b
 local function qm(a, b)
     return { a[4] * b[1] + a[1] * b[4] + a[2] * b[3] - a[3] * b[2],
@@ -374,6 +393,10 @@ local function calcular_escala(pasta)
             if o then
                 p[7] = o
                 p[8] = (pai[p[6]] and O[pai[p[6]]]) or { 0, 0, 0, 1 }
+                -- v77: braco e mao copiam o giro do Leon direto (sem a pose de fabrica do personagem), senao a
+                -- mao fica virada diferente da do Leon e a arma nao encaixa; e o Krauser fica de bracos colados
+                p[9] = e_do_braco(p[6])
+                p[10] = pai[p[6]] and e_do_braco(pai[p[6]]) or false
                 n_bind = n_bind + 1
                 local ang = 2 * math.deg(math.acos(math.min(1, math.abs(o[4]))))
                 if ang > maior then maior, maior_n = ang, p[6] end
@@ -438,9 +461,28 @@ local function restaurar_pendente(tr)
     salvar_estado()
 end
 MAO_DO_ENCAIXE = { R_Wep = "R_Hand", L_Wep = "L_Hand" }
+-- v77: ajuste fino da arma na mao, por personagem (em cm, nos eixos da mao). A mao de cada um tem outro
+-- tamanho que a do Leon, entao a arma pode ficar um pouco fora do cabo. Fica em coop/troca_ajuste.json.
+local ajuste_mao = {}
+pcall(function() local a = json.load_file("coop/troca_ajuste.json"); if type(a) == "table" then ajuste_mao = a end end)
+local function ajuste_de(id)
+    local a = ajuste_mao[id]
+    if type(a) ~= "table" then return 0, 0, 0 end
+    return (tonumber(a[1]) or 0) / 100, (tonumber(a[2]) or 0) / 100, (tonumber(a[3]) or 0) / 100
+end
 local function ajustar_itens(tr_leon)
     local minhas = enderecos_criadas()
     local vistos = {}
+    -- v77: olhando pela luneta (camera colada na mao do Leon) a arma fica EXATAMENTE onde o jogo pos,
+    -- senao o tubo da luneta sai do centro e tampa a visao
+    local na_luneta = false
+    pcall(function()
+        local mao = corpo_novo.por_nome["R_Hand"]
+        local cp = sdk.get_primary_camera():call("get_GameObject"):call("get_Transform"):call("get_Position")
+        local hp = mao[1]:call("get_Position")
+        local dx, dy, dz = cp.x - hp.x, cp.y - hp.y, cp.z - hp.z
+        na_luneta = dx * dx + dy * dy + dz * dz < 0.45 * 0.45
+    end)
     cada_filho(tr_leon, function(go)
         local a = go:get_address()
         if minhas[a] or not go:call("get_DrawSelf") then return end
@@ -456,11 +498,22 @@ local function ajustar_itens(tr_leon)
         local lr = t:call("get_LocalRotation")
         local b = itens_base[a]
         -- primeira vez, ou o proprio jogo mexeu no item (valor diferente do que pusemos): guarda de novo
-        if not b or math.abs(lp.x - b.px) + math.abs(lp.y - b.py) + math.abs(lp.z - b.pz) > 0.0005
-            or math.abs(lr.x - b.prx) + math.abs(lr.y - b.pry) + math.abs(lr.z - b.prz) + math.abs(lr.w - b.prw) > 0.0005 then
+        -- v75: posicao e giro conferidos SEPARADOS. Ao mirar com luneta o jogo mexe so no giro da arma; antes
+        -- isso fazia guardar tambem a posicao que nos tinhamos deslocado, e a cada mira a arma (e a visao da
+        -- luneta) descia mais um pouco, ate trocar de arma.
+        if not b then
             b = { x = lp.x, y = lp.y, z = lp.z, r = { lr.x, lr.y, lr.z, lr.w }, nome = go:call("get_Name") }
             itens_base[a] = b
             salvar_estado()
+        else
+            local mudou = false
+            if math.abs(lp.x - b.px) + math.abs(lp.y - b.py) + math.abs(lp.z - b.pz) > 0.0005 then
+                b.x, b.y, b.z = lp.x, lp.y, lp.z; mudou = true
+            end
+            if math.abs(lr.x - b.prx) + math.abs(lr.y - b.pry) + math.abs(lr.z - b.prz) + math.abs(lr.w - b.prw) > 0.0005 then
+                b.r = { lr.x, lr.y, lr.z, lr.w }; mudou = true
+            end
+            if mudou then salvar_estado() end
         end
         -- o item fica na junta NOVA do mesmo jeito que estava na do Leon (a mao/encaixe de cada personagem
         -- aponta um pouco diferente, entao o item gira junto com ela)
@@ -470,6 +523,12 @@ local function ajustar_itens(tr_leon)
         local pl, pn = ref[1]:call("get_Position"), ref[2]:call("get_Position")
         local dx, dy, dz = girar_inverso(lw, pn.x - pl.x, pn.y - pl.y, pn.z - pl.z)
         lp.x, lp.y, lp.z = b.x + dx, b.y + dy, b.z + dz
+        if na_luneta and MAO_DO_ENCAIXE[pj] then
+            lp.x, lp.y, lp.z = b.x, b.y, b.z
+        elseif MAO_DO_ENCAIXE[pj] and montado_para then
+            local ax, ay, az = ajuste_de(montado_para)
+            lp.x, lp.y, lp.z = lp.x + ax, lp.y + ay, lp.z + az
+        end
         t:call("set_LocalPosition", lp)
         lr.x, lr.y, lr.z, lr.w = b.r[1], b.r[2], b.r[3], b.r[4]
         t:call("set_LocalRotation", lr)
@@ -508,11 +567,155 @@ local function qmul(ax, ay, az, aw, bx, by, bz, bw)
 end
 -- passa o giro do Leon para o esqueleto novo: novo = O_pai^-1 * leon_agora * O (O = diferenca de fabrica)
 -- (assim, se os ossos dos dois personagens apontam para lados diferentes na pose de fabrica, nao entorta)
+local Q_ID = { 0, 0, 0, 1 }
 local function rot_novo(p, q)
     local o, op = p[7], p[8]
     if not o then return q.x, q.y, q.z, q.w end
+    if troca_op.braco_leon then
+        if p[9] then o = Q_ID end
+        if p[10] then op = Q_ID end
+    end
     local ax, ay, az, aw = qmul(-op[1], -op[2], -op[3], op[4], q.x, q.y, q.z, q.w)
     return qmul(ax, ay, az, aw, o[1], o[2], o[3], o[4])
+end
+
+-- v77: abre os bracos para os lados (o Krauser e mais largo que o Leon e os bracos entravam no corpo).
+-- Gira o braco em volta do eixo da frente do corpo, no sentido que leva o braco caido para fora.
+local function rodar_v(q, x, y, z)
+    local tx, ty, tz = 2 * (q[2] * z - q[3] * y), 2 * (q[3] * x - q[1] * z), 2 * (q[1] * y - q[2] * x)
+    return x + q[4] * tx + (q[2] * tz - q[3] * ty), y + q[4] * ty + (q[3] * tx - q[1] * tz), z + q[4] * tz + (q[1] * ty - q[2] * tx)
+end
+local function abrir_bracos(graus, tr_leon)
+    local pn = corpo_novo.por_nome
+    local pr, pl = pn["R_UpperArm"], pn["L_UpperArm"]
+    if not pr or not pl then return end
+    local a = tr_leon:call("get_Rotation")
+    local fx, fy, fz = rodar_v({ a.x, a.y, a.z, a.w }, 0, 0, 1)
+    local cx, cy, cz = fz, 0, -fx -- frente x baixo: para onde o "baixo" anda ao girar em volta da frente
+    local ppr, ppl = pr[1]:call("get_Position"), pl[1]:call("get_Position")
+    for lado, p in ipairs({ pr, pl }) do
+        local sx, sy, sz = ppr.x - ppl.x, ppr.y - ppl.y, ppr.z - ppl.z
+        if lado == 2 then sx, sy, sz = -sx, -sy, -sz end
+        local ang = math.rad(graus)
+        if cx * sx + cy * sy + cz * sz < 0 then ang = -ang end
+        local s, c = math.sin(ang / 2), math.cos(ang / 2)
+        local R = { fx * s, fy * s, fz * s, c }
+        local lw = p[1]:call("get_Rotation")
+        local W = { lw.x, lw.y, lw.z, lw.w }
+        if not (troca_op.braco_leon and p[9]) and p[7] then W = qm(W, p[7]) end
+        local D = qm(qm(qc(W), R), W)
+        p[11] = D
+        local q = p[2]:call("get_LocalRotation")
+        q.x, q.y, q.z, q.w = qmul(q.x, q.y, q.z, q.w, D[1], D[2], D[3], D[4])
+        p[2]:call("set_LocalRotation", q)
+    end
+end
+
+-- v78: mao de apoio. O braco de cada personagem tem outro tamanho que o do Leon, entao copiando so o giro a
+-- mao esquerda ficava longe do guarda-mao. Aqui o braco esquerdo e dobrado (IK de 2 ossos) para a mao ficar
+-- no mesmo lugar em relacao a arma que a mao do Leon fica. Tudo e calculado a partir do Spine_2 (os dois
+-- corpos tem tronco de tamanho diferente, mas a diferenca se cancela).
+local function q_de(v) return { v.x, v.y, v.z, v.w } end
+local function vsub(a, b) return { a[1] - b[1], a[2] - b[2], a[3] - b[3] } end
+local function vadd(a, b) return { a[1] + b[1], a[2] + b[2], a[3] + b[3] } end
+local function vlen(a) return math.sqrt(a[1] * a[1] + a[2] * a[2] + a[3] * a[3]) end
+local function vnorm(a) local l = vlen(a); if l < 1e-6 then return { 0, 0, 0 }, 0 end return { a[1] / l, a[2] / l, a[3] / l }, l end
+local function vdot(a, b) return a[1] * b[1] + a[2] * b[2] + a[3] * b[3] end
+local function vcross(a, b) return { a[2] * b[3] - a[3] * b[2], a[3] * b[1] - a[1] * b[3], a[1] * b[2] - a[2] * b[1] } end
+local function rv(q, v) local x, y, z = rodar_v(q, v[1], v[2], v[3]); return { x, y, z } end
+local function eixo_ang(e, ang) local s = math.sin(ang / 2); return { e[1] * s, e[2] * s, e[3] * s, math.cos(ang / 2) } end
+local function cl1(x) if x > 1 then return 1 elseif x < -1 then return -1 end return x end
+local APOIO_JUNTAS = { "Spine_2", "L_Shoulder", "L_UpperArm", "L_Forearm", "L_Hand", "R_Shoulder", "R_UpperArm", "R_Forearm", "R_Hand" }
+local function limpar_apoio()
+    local pn = corpo_novo and corpo_novo.por_nome
+    if not pn then return end
+    for _, n in ipairs({ "L_Shoulder", "L_UpperArm", "L_Forearm", "L_Hand" }) do if pn[n] then pn[n][12] = nil end end
+end
+local function mao_de_apoio()
+    local pn = corpo_novo.por_nome
+    for _, n in ipairs(APOIO_JUNTAS) do if not pn[n] or not pn[n][4] then return limpar_apoio() end end
+    local s2 = pn["Spine_2"]
+    local Xs2 = (troca_op.braco_leon and s2[9]) and Q_ID or (s2[7] or Q_ID)
+    local ps2 = s2[1]:call("get_Position")
+    local Ws2 = qm(q_de(s2[1]:call("get_Rotation")), Xs2)
+    -- corpo novo: posicoes e giros a partir do Spine_2, com os giros que acabamos de pôr
+    local function cadeia(lista)
+        local W, P, res = Ws2, { 0, 0, 0 }, {}
+        for _, n in ipairs(lista) do
+            local p = pn[n]
+            P = vadd(P, rv(W, p[4]))
+            local l = q_de(p[2]:call("get_LocalRotation"))
+            local Wp = W
+            W = qm(W, l)
+            res[n] = { P = P, W = W, l = l, Wp = Wp }
+        end
+        return res
+    end
+    local E = cadeia({ "L_Shoulder", "L_UpperArm", "L_Forearm", "L_Hand" })
+    local D = cadeia({ "R_Shoulder", "R_UpperArm", "R_Forearm", "R_Hand" })
+    local function leon(n) local v = pn[n][1]:call("get_Position"); return { v.x - ps2.x, v.y - ps2.y, v.z - ps2.z } end
+    local lh, rh = leon("L_Hand"), leon("R_Hand")
+    -- so quando o Leon esta com as duas maos juntas (segurando a arma com as duas)
+    local dist = vlen(vsub(lh, rh))
+    local peso = 1
+    if dist > 0.7 then return limpar_apoio() elseif dist > 0.5 then peso = (0.7 - dist) / 0.2 end
+    -- a arma andou o mesmo que a mao direita; a mao esquerda vai junto
+    local A, B, C = E["L_UpperArm"].P, E["L_Forearm"].P, E["L_Hand"].P
+    local W_mao = E["L_Hand"].W -- a mao fica virada assim no fim (igual a do Leon)
+    local T = vadd(lh, vsub(D["R_Hand"].P, rh))
+    T = { C[1] + (T[1] - C[1]) * peso, C[2] + (T[2] - C[2]) * peso, C[3] + (T[3] - C[3]) * peso }
+    local lab, lcb = vlen(vsub(B, A)), vlen(vsub(C, B))
+    if lab < 0.01 or lcb < 0.01 then return limpar_apoio() end
+    -- braco curto demais para chegar (Ada, Ashley): o ombro vai um pouco para frente, ate 20 graus
+    local ps = pn["L_Shoulder"]
+    ps[12] = nil
+    local falta = vlen(vsub(T, A)) - (lab + lcb - 0.005)
+    if falta > 0 then
+        local S = E["L_Shoulder"].P
+        local u, lu = vnorm(vsub(A, S))
+        local v = vnorm(vsub(T, S))
+        local ex, lx = vnorm(vcross(u, v))
+        if lx > 1e-5 and lu > 0.02 then
+            local ang = math.min(math.acos(cl1(vdot(u, v))), math.rad(20), falta / lu)
+            local sh = E["L_Shoulder"]
+            local ls = qm(sh.l, qm(qm(qc(sh.W), eixo_ang(ex, ang)), sh.W))
+            local q = ps[2]:call("get_LocalRotation")
+            q.x, q.y, q.z, q.w = ls[1], ls[2], ls[3], ls[4]
+            ps[2]:call("set_LocalRotation", q)
+            ps[12] = ls
+            E = cadeia({ "L_Shoulder", "L_UpperArm", "L_Forearm", "L_Hand" })
+            A, B, C = E["L_UpperArm"].P, E["L_Forearm"].P, E["L_Hand"].P
+        end
+    end
+    local lat = math.max(0.02, math.min(vlen(vsub(T, A)), lab + lcb - 0.002))
+    local nca, nba = vnorm(vsub(C, A)), vnorm(vsub(B, A))
+    local nab, ncb = vnorm(vsub(A, B)), vnorm(vsub(C, B))
+    local nta = vnorm(vsub(T, A))
+    local ac_ab_0 = math.acos(cl1(vdot(nca, nba)))
+    local ba_bc_0 = math.acos(cl1(vdot(nab, ncb)))
+    local ac_at_0 = math.acos(cl1(vdot(nca, nta)))
+    local ac_ab_1 = math.acos(cl1((lcb * lcb - lab * lab - lat * lat) / (-2 * lab * lat)))
+    local ba_bc_1 = math.acos(cl1((lat * lat - lab * lab - lcb * lcb) / (-2 * lab * lcb)))
+    local e0, l0 = vnorm(vcross(vsub(C, A), vsub(B, A)))
+    if l0 < 1e-5 then return limpar_apoio() end -- braco esticado reto: sem plano para dobrar
+    local e1, l1 = vnorm(vcross(vsub(C, A), vsub(T, A)))
+    local R0 = eixo_ang(e0, ac_ab_1 - ac_ab_0)
+    local R1 = eixo_ang(e0, ba_bc_1 - ba_bc_0)
+    local R2 = l1 > 1e-6 and eixo_ang(e1, ac_at_0) or Q_ID
+    local ua, fa, mh = E["L_UpperArm"], E["L_Forearm"], E["L_Hand"]
+    -- local novo = local * (W^-1 * giro_no_mundo * W)
+    local la = qm(ua.l, qm(qm(qc(ua.W), qm(R0, R2)), ua.W))
+    local lb = qm(fa.l, qm(qm(qc(fa.W), R1), fa.W))
+    local WA = qm(ua.Wp, la)
+    local WB = qm(WA, lb)
+    local lh2 = qm(qc(WB), W_mao) -- a mao fica virada como estava (igual a do Leon)
+    for n, q4 in pairs({ L_UpperArm = la, L_Forearm = lb, L_Hand = lh2 }) do
+        local p = pn[n]
+        local q = p[2]:call("get_LocalRotation")
+        q.x, q.y, q.z, q.w = q4[1], q4[2], q4[3], q4[4]
+        p[2]:call("set_LocalRotation", q)
+        p[12] = q4
+    end
 end
 
 -- todo quadro, depois da animacao: o corpo novo copia so a ROTACAO das juntas do Leon
@@ -545,6 +748,20 @@ local function copiar_pose(com_itens)
                 v.x, v.y, v.z = v.x * k, v.y * k, v.z * k
                 p[2]:call("set_LocalPosition", v)
             end
+        end
+        local ab = montado_para and tonumber(troca_op.abrir[montado_para]) or 0
+        if ab and math.abs(ab) > 0.05 then
+            pcall(abrir_bracos, ab, corpo:call("get_Transform"))
+        else
+            local pn = corpo_novo.por_nome
+            if pn["R_UpperArm"] then pn["R_UpperArm"][11] = nil end
+            if pn["L_UpperArm"] then pn["L_UpperArm"][11] = nil end
+        end
+        if troca_op.apoio ~= false then
+            local okm = pcall(mao_de_apoio)
+            if not okm then limpar_apoio() end
+        else
+            limpar_apoio()
         end
         -- armas so no fim do quadro, quando as juntas do corpo novo ja estao no lugar (senao ficam atrasadas)
         if com_itens and coop_troca_mover_itens ~= false then ajustar_itens(corpo:call("get_Transform")) end
@@ -583,7 +800,13 @@ local function jr_novo()
         local par = corpo_novo and corpo_novo.por_indice and corpo_novo.por_indice[i]
         local q = j:call("get_LocalRotation")
         local x, y, z, w = q.x, q.y, q.z, q.w
-        if par then x, y, z, w = rot_novo(par, q) end
+        if par then
+            x, y, z, w = rot_novo(par, q)
+            local D = par[11]
+            if D then x, y, z, w = qmul(x, y, z, w, D[1], D[2], D[3], D[4]) end
+            local F = par[12] -- v78: braco esquerdo dobrado para a mao de apoio
+            if F then x, y, z, w = F[1], F[2], F[3], F[4] end
+        end
         jr[#jr + 1] = r3(x); jr[#jr + 1] = r3(y); jr[#jr + 1] = r3(z); jr[#jr + 1] = r3(w)
     end
     return jr
@@ -666,9 +889,21 @@ function diagnostico(tr_leon)
     end)
 end
 
+-- v75: a malha do corpo novo ja carregou (tem juntas ou nivel de detalhe)
+local function malha_pronta(c)
+    local okj, tem_junta = pcall(function() return c.mesh:call("get_HasJoint") end)
+    local okl, lods = pcall(function() return c.mesh:call("get_LodCount") end)
+    return (okj and tem_junta == true) or (okl and (lods or 0) > 0)
+end
+local function corpo_pronto()
+    for _, c in ipairs(criadas) do if c.n == "body" then return malha_pronta(c) end end
+    return false
+end
 local function conferir()
     for _, c in ipairs(criadas) do
-        if not c.conferido and frame - c.criado >= 60 then
+        -- v75: espera ate 5 s pela malha (antes 1 s). Na primeira troca da sessao o jogo ainda estava lendo o
+        -- arquivo, o script achava que nao existia e voltava para o Leon, e so funcionava depois do Reset scripts.
+        if not c.conferido and frame - c.criado >= 60 and (malha_pronta(c) or frame - c.criado >= 300) then
             c.conferido = true
             local info = ler_malha(c.mesh)
             L("conferir " .. c.n .. " " .. tostring(c.m) .. " -> " .. info)
@@ -688,6 +923,7 @@ function coop_troca_escolher(id)
     if not POR_ID[id] then return end
     escolhido = id
     msg = nil
+    falhou[id] = nil -- v75: clicar de novo tenta de novo (antes ficava marcado com (x) ate dar Reset scripts)
     pcall(json.dump_file, "coop/troca.json", { id = id })
 end
 function coop_troca_atual() return POR_ID[escolhido].nome end
@@ -757,11 +993,14 @@ re.on_frame(function()
             soltar_itens(tr)
             criadas, montado_para, corpo_novo, escala = {}, nil, nil, nil
             montar(POR_ID[escolhido], corpo, pasta)
+            -- v75: de um personagem para outro, o Leon aparece enquanto o novo carrega (nunca fica invisivel)
+            mostrar_leon(tr)
         end
         limpar_extras(tr)
         conferir()
         if coop_troca_mover_itens == false then soltar_itens(tr) end
-        if not falhou[escolhido] then esconder_leon(tr) end
+        -- v75: o Leon so some quando o corpo novo ja apareceu (antes sumia na hora e ficava invisivel enquanto carregava)
+        if not falhou[escolhido] and corpo_pronto() then esconder_leon(tr) end
         mapear(tr)
         calcular_escala(pasta)
     end)
@@ -788,6 +1027,33 @@ function coop_troca_menu()
         local m1, v1 = imgui.checkbox(TR("Mover armas para o corpo novo", "Move weapons to the new body") .. "##mover", coop_troca_mover_itens ~= false)
         if m1 then coop_troca_mover_itens = v1 end
     end
+    -- v77: bracos iguais aos do Leon e abrir os bracos (por personagem)
+    if montado_para then
+        local m2, v2 = imgui.checkbox(TR("Bracos e maos na pose do Leon (arma encaixa na mao)", "Arms and hands in Leon's pose (weapon fits the hand)") .. "##bracoleon", troca_op.braco_leon)
+        if m2 then troca_op.braco_leon = v2; salvar_troca_op() end
+        local ab = tonumber(troca_op.abrir[montado_para]) or 0
+        local m3, v3 = imgui.slider_float(TR("Abrir os bracos (graus)", "Open the arms (degrees)") .. "##abrir", ab, 0.0, 25.0)
+        if m3 then troca_op.abrir[montado_para] = math.floor(v3 + 0.5); salvar_troca_op() end
+        local m4, v4 = imgui.checkbox(TR("Mao de apoio segura a arma (armas de duas maos)", "Support hand holds the weapon (two-handed weapons)") .. "##apoio", troca_op.apoio ~= false)
+        if m4 then troca_op.apoio = v4; salvar_troca_op() end
+    end
+    -- v77: ajuste da arma na mao do personagem escolhido
+    if montado_para and coop_troca_mover_itens ~= false then
+        imgui.text_colored(TR("Arma na mao (cm): mexa ate o cabo ficar na palma", "Weapon in hand (cm): move until the grip sits in the palm"), CINZA)
+        local a = ajuste_mao[montado_para] or { 0, 0, 0 }
+        local mudou = false
+        for i, eixo in ipairs({ "X", "Y", "Z" }) do
+            local m, v = imgui.slider_float(eixo .. "##ajmao" .. i, tonumber(a[i]) or 0, -10.0, 10.0)
+            if m then a[i] = math.floor(v * 10 + 0.5) / 10; mudou = true end
+        end
+        if imgui.button(TR("Zerar", "Reset") .. "##ajmao0") then a = { 0, 0, 0 }; mudou = true end
+        if mudou then
+            ajuste_mao[montado_para] = a
+            pcall(json.dump_file, "coop/troca_ajuste.json", ajuste_mao)
+        end
+    end
+    -- v74: opcoes das vozes (ficam no coop_som.lua)
+    if coop_vozes_menu then imgui.spacing(); pcall(coop_vozes_menu) end
 end
 
 -- ao reiniciar os scripts: tira o personagem novo e devolve o Leon como era

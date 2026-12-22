@@ -10,6 +10,8 @@ using System.Collections.Generic;
 class RE4Coop
 {
     const int Porta = 27400;
+    // v74: relogio do Windows em 1 ms (sem isso o Sleep do laco dormia ~15 ms e o pacote saia ate 15 ms atrasado)
+    [System.Runtime.InteropServices.DllImport("winmm.dll")] static extern uint timeBeginPeriod(uint ms);
     const string Pasta = "RESIDENT EVIL 4  BIOHAZARD RE4";
 
     // v71: idioma escolhido no menu do jogo (coop/menu.json, campo idioma). Sem menu.json = instalacao nova = ingles.
@@ -31,7 +33,7 @@ class RE4Coop
     static void Main(string[] args)
     {
         Console.Title = "RE4 Coop";
-        Console.WriteLine("=== RE4 Coop (v73: Ashley visivel, lanterna, cobra fora do co-op / Ashley visible, lantern, snake not synced) ===\n");
+        Console.WriteLine("=== RE4 Coop (v80: chefes sincronizados, reset automatico ao carregar save / synced bosses, automatic reset on save load) ===\n");
         try
         {
             string jogo = AcharJogo();
@@ -117,6 +119,9 @@ class RE4Coop
             File.Move(plug, dp);
             Console.WriteLine(T("Mod Multiplayer RE4R guardado em reframework\\backup_multiplayer_re4r (para voltar, mova os arquivos de volta).", "Multiplayer RE4R mod moved to reframework\\backup_multiplayer_re4r (to undo, move the files back)."));
         }
+        // v74: sobras da versao de 4 a 8 jogadores (RE4Coop-Multi). Paradas aqui, mas rodando a toa todo quadro.
+        // O RE4Coop-Multi poe de novo quando for aberto.
+        try { foreach (string f in Directory.GetFiles(auto, "coop_clone_j*.lua")) File.Delete(f); } catch { }
         File.WriteAllBytes(Path.Combine(auto, "posicao.lua"), Recurso("posicao.lua"));
         File.WriteAllBytes(Path.Combine(auto, "coop_clone3.lua"), Recurso("coop_clone3.lua"));
         File.WriteAllBytes(Path.Combine(auto, "coop_inimigos.lua"), Recurso("coop_inimigos.lua"));
@@ -233,6 +238,7 @@ class RE4Coop
         string remote = Path.Combine(data, "remote.json");
 
         string pingArq = Path.Combine(data, "ping.json");
+        try { timeBeginPeriod(1); } catch { }
         var udp = new UdpClient(Porta);
         try { udp.Client.IOControl(-1744830452, new byte[] { 0 }, null); } catch { }
         string conexao = Path.Combine(data, "conexao.json");
@@ -299,7 +305,8 @@ class RE4Coop
                         }
                     }
                     var d = Receptor.destino;
-                    File.WriteAllText(statusArq, "{\"modo\":\"" + modo + "\",\"parceiro\":\"" + (d != null ? d.Address.ToString() : "") + "\",\"meus_ips\":\"" + meusIps + "\"}");
+                    // v80: inteiro de uma vez (os chefes leem quem hospeda daqui)
+                    Receptor.GravarInteiro(statusArq, System.Text.Encoding.UTF8.GetBytes("{\"modo\":\"" + modo + "\",\"parceiro\":\"" + (d != null ? d.Address.ToString() : "") + "\",\"meus_ips\":\"" + meusIps + "\"}"));
                 }
                 catch { }
             }
@@ -339,7 +346,8 @@ class RE4Coop
             {
                 ultPing = agora;
                 Receptor.MandarPing();
-                try { File.WriteAllText(pingArq, Receptor.Json()); } catch { }
+                // v79: inteiro de uma vez (o jogo as vezes lia o ping.json vazio)
+                try { Receptor.GravarInteiro(pingArq, System.Text.Encoding.ASCII.GetBytes(Receptor.Json())); } catch { }
             }
             if (agora - ultConsole >= 5000)
             {
@@ -348,7 +356,7 @@ class RE4Coop
                 Console.WriteLine(T("enviados: ", "sent: ") + env + T("  recebidos: ", "  received: ") + rec + "  (" + (rec - recAntes) / 5 + "/s)  ping: " + Receptor.PingTexto());
                 recAntes = rec;
             }
-            Thread.Sleep(4);
+            Thread.Sleep(1); // v74: era 4 (que na pratica virava ~15 ms)
         }
     }
 }

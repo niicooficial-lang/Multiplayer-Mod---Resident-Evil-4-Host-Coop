@@ -174,3 +174,10 @@ re.on_frame(function()
     if not ok then txt = "spawns erro: " .. tostring(e) end
     if not coop_hud_limpo then draw.text(txt, 20, 120, 0xFFAAAAFF) end
 end)
+
+-- v80: save carregado (o posicao.lua chama uns 2 s depois): esquece o que era da partida anterior,
+-- como o Reset scripts fazia. Opcoes e escolhas do menu ficam.
+coop_ao_carregar = coop_ao_carregar or {}
+coop_ao_carregar[#coop_ao_carregar + 1] = function()
+    pedidos, pendentes, despejou = {}, {}, false
+end

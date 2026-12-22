@@ -5,6 +5,8 @@ local tr_fonte, pasta = nil, nil
 local alvo, suave, pose_remota, visual_remoto = nil, nil, nil, nil
 local assinatura, frame, ultimo_monte = nil, 0, -1000
 local cache_res = {}
+-- v74: previsao do movimento (velocidade do parceiro) e relogios da suavizacao por tempo
+local seq_clone, alvo_t, alvo_chegou, vel, ping_ms, relogio_clone, relogio_pose = nil, nil, nil, nil, 0, nil, nil
 
 local function L(m) log.info("[coop_clone] " .. m) end
 local function tenta(o, n, ...) local a = {...}; local ok, r = pcall(function() return o:call(n, table.unpack(a)) end); if not ok then L(n .. " falhou: " .. tostring(r)) return nil end; return r end
@@ -343,20 +345,42 @@ re.on_frame(function()
             L("area mudou, remontando")
         end
 
-        if frame % 2 == 0 then
-            -- v53: usa o pacote que o posicao.lua ja leu, em vez de abrir o arquivo de novo
+        -- v74: pega o pacote novo no mesmo quadro em que ele chega (antes a cada 2 quadros) e calcula a velocidade
+        -- do parceiro, para o boneco andar um pouco a frente e compensar o tempo que o pacote leva para chegar.
+        do
             local r = coop_ler_remoto and coop_ler_remoto() or json.load_file("coop/remote.json")
-            if r and r.x then
-                alvo = { x = r.x, y = r.y, z = r.z }
+            local seq_agora = coop_remoto_seq or frame
+            if r and r.x and seq_agora ~= seq_clone then
+                seq_clone = seq_agora
+                local novo = { x = r.x, y = r.y, z = r.z }
+                if alvo and alvo_t and type(r.t) == "number" and r.t > alvo_t and r.t - alvo_t < 0.5 then
+                    local dt = r.t - alvo_t
+                    local vx, vy, vz = (novo.x - alvo.x) / dt, (novo.y - alvo.y) / dt, (novo.z - alvo.z) / dt
+                    if vx * vx + vy * vy + vz * vz > 15 * 15 then
+                        vel = { x = 0, y = 0, z = 0 } -- pulo de lugar (porta, teleporte): sem previsao
+                    else
+                        vel = vel or { x = 0, y = 0, z = 0 }
+                        vel.x, vel.y, vel.z = vel.x * 0.4 + vx * 0.6, vel.y * 0.4 + vy * 0.6, vel.z * 0.4 + vz * 0.6
+                    end
+                else
+                    vel = { x = 0, y = 0, z = 0 }
+                end
+                alvo, alvo_t, alvo_chegou = novo, type(r.t) == "number" and r.t or nil, coop_remoto_chegou or os.clock()
                 if r.jr and r.jp then pose_remota = r end
                 if r.v and #r.v > 0 then visual_remoto = r.v end
                 if r.t and r.t ~= ultimo_t_clone then ultimo_t_clone, visto_clone = r.t, os.clock() end
             end
         end
+        if frame % 60 == 1 then
+            pcall(function()
+                local pj = json.load_file("coop/ping.json")
+                ping_ms = (pj and type(pj.ping) == "number" and pj.ping > 0) and math.min(pj.ping, 300) or 0
+            end)
+        end
         if not alvo then status = "clone: sem dados do parceiro"; return end
         -- v40: parceiro sem mandar nada ha 3 s (desconectou ou arquivo velho): esconde o boneco dele
         -- F9 do modo teste: mostra o boneco parado no ponto do parceiro de mentira
-        if coop_parceiro_teste then alvo = coop_parceiro_teste end
+        if coop_parceiro_teste then alvo, vel = coop_parceiro_teste, nil end
         local parado = not coop_parceiro_teste and (not visto_clone or os.clock() - visto_clone > 3)
         if parado then
             if not clone_oculto then
@@ -370,10 +394,25 @@ re.on_frame(function()
             if raiz_go then pcall(function() raiz_go:call("set_DrawSelf", true) end) end
             clone_oculto = false
         end
-        if not suave then suave = { x = alvo.x, y = alvo.y, z = alvo.z } end
-        suave.x = suave.x + (alvo.x - suave.x) * 0.2
-        suave.y = suave.y + (alvo.y - suave.y) * 0.2
-        suave.z = suave.z + (alvo.z - suave.z) * 0.2
+        -- v74: suavizacao pelo tempo (igual em 30, 60 ou 144 fps) e mais rapida, mirando a posicao prevista:
+        -- ultima posicao + velocidade x (tempo desde que o pacote chegou + metade do ping), no maximo 0,1 s a frente
+        local agora = os.clock()
+        local dtq = math.min(math.max(agora - (relogio_clone or agora), 0), 0.1)
+        relogio_clone = agora
+        coop_clone_dt = dtq
+        local px, py, pz = alvo.x, alvo.y, alvo.z
+        if vel and coop_previsao ~= false then
+            local adiante = math.min(math.max(agora - (alvo_chegou or agora), 0) + (ping_ms or 0) / 2000, 0.1)
+            px, py, pz = px + vel.x * adiante, py + vel.y * adiante * 0.5, pz + vel.z * adiante
+        end
+        if not suave then suave = { x = px, y = py, z = pz } end
+        local ddx, ddy, ddz = px - suave.x, py - suave.y, pz - suave.z
+        if ddx * ddx + ddy * ddy + ddz * ddz > 9 then
+            suave.x, suave.y, suave.z = px, py, pz -- mais de 3 m de diferenca (porta, teleporte): vai direto
+        else
+            local a = dtq > 0 and (1 - math.exp(-dtq * 22)) or 0.3
+            suave.x, suave.y, suave.z = suave.x + ddx * a, suave.y + ddy * a, suave.z + ddz * a
+        end
 
         -- parceiro com versao antiga nao manda as pecas: usa as suas
         local v = visual_remoto
@@ -422,7 +461,8 @@ re.on_frame(function()
         raiz_tr:call("set_Position", Vector3f.new(suave.x, suave.y, suave.z))
         if pose_remota and pose_remota.r then
             local a = pose_remota.r
-            raiz_tr:call("set_Rotation", nlerp(raiz_tr:call("get_Rotation"), a[1], a[2], a[3], a[4], 0.25))
+            local tr_rot = (coop_clone_dt or 0) > 0 and (1 - math.exp(-coop_clone_dt * 20)) or 0.28
+            raiz_tr:call("set_Rotation", nlerp(raiz_tr:call("get_Rotation"), a[1], a[2], a[3], a[4], tr_rot))
         else
             raiz_tr:call("set_Rotation", tr_fonte:call("get_Rotation"))
         end
@@ -451,7 +491,11 @@ local metodos_ok = nil -- nil = ainda nao testou, true = funciona, false = usa o
 local function avancar_pose()
     local pr = pose_remota
     if not pr then return end
-    local t = 0.3
+    -- v74: pelo tempo e um pouco mais rapido (0,3 por quadro antes; agora ~0,4 a 60 fps)
+    local agora = os.clock()
+    local dt = math.min(math.max(agora - (relogio_pose or agora), 0), 0.1)
+    relogio_pose = agora
+    local t = dt > 0 and (1 - math.exp(-dt * 32)) or 0.35
     for _, p in ipairs(pares) do
         local k = p[3]
         local x, y, z, w = pr.jr[k*4-3], pr.jr[k*4-2], pr.jr[k*4-1], pr.jr[k*4]
@@ -522,3 +566,11 @@ local function copiar_pose()
 end
 re.on_pre_application_entry("LateUpdateBehavior", copiar_pose)
 re.on_pre_application_entry("PrepareRendering", copiar_pose)
+
+-- v80: save carregado (o posicao.lua chama uns 2 s depois): esquece o que era da partida anterior,
+-- como o Reset scripts fazia. Opcoes e escolhas do menu ficam.
+coop_ao_carregar = coop_ao_carregar or {}
+coop_ao_carregar[#coop_ao_carregar + 1] = function()
+    suave, vel, alvo, alvo_t, alvo_chegou, seq_clone = nil, nil, nil, nil, nil, nil
+    estado, ultimo_quadro_pose, falhou = {}, -1, {}
+end

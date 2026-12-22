@@ -1,4 +1,18 @@
 -- RE4 Coop: itens de historia. Quando um pega um item do grupo sm7x (chaves, emblemas, tesouros),
+-- v79: registros (logs) gravados no maximo a cada 2 s, todos juntos, em vez de a cada linha nova (cada gravacao
+-- de arquivo custa ~1 ms no quadro; no meio do tiroteio eram varias por segundo)
+if not coop_log_gravar then
+    local pend, ult = {}, 0
+    function coop_log_gravar(arq, t) pend[arq] = t end
+    re.on_frame(function()
+        if next(pend) == nil then return end
+        local a = os.clock()
+        if a - ult < 2 then return end
+        ult = a
+        for arq, t in pairs(pend) do pcall(json.dump_file, arq, t, -1) end
+        pend = {}
+    end)
+end
 -- o script avisa o parceiro, e o jogo dele coloca o mesmo item no inventario dele.
 -- Usa a marca "ja pego" do proprio jogo (getItemGetFlag) para saber o que e novo.
 local inv_tipos = { ["chainsaw.KeyItemInventoryController"] = "chave", ["chainsaw.TreasureInventoryController"] = "tesouro" }
@@ -8,7 +22,7 @@ local recebidos = {}       -- itens que o parceiro pegou e eu ja tratei
 local fila = {}            -- itens do parceiro esperando voce clicar "Receber agora"
 local log = {}
 local ligado = true
-local function L(t) log[#log + 1] = os.date("%H:%M:%S ") .. t; if #log > 100 then table.remove(log, 1) end; json.dump_file("coop/itens_log.json", log) end
+local function L(t) log[#log + 1] = os.date("%H:%M:%S ") .. t; if #log > 100 then table.remove(log, 1) end; coop_log_gravar("coop/itens_log.json", log) end
 
 -- os itens que interessam: grupo sm7x do jogo
 local function carregar_ids()
@@ -171,9 +185,43 @@ function coop_itens_receber()
     return entregues
 end
 
+-- v75: recebe sozinho. A chave entra quando o Leon esta parado de verdade ha 1 s (o jogo diz "parado", no chao,
+-- sem cena, porta, escada, manivela, mira ou dano). Era isso que o "Receber agora" pedia; entregar no meio de
+-- uma acao (manivela) ja derrubou o jogo, por isso as condicoes.
+coop_itens_auto = true
+pcall(function() local c = json.load_file("coop/itens_opcoes.json"); if c and c.auto ~= nil then coop_itens_auto = c.auto == true end end)
+function coop_itens_auto_ligar(v) coop_itens_auto = v; pcall(json.dump_file, "coop/itens_opcoes.json", { auto = v }) end
+local parado_desde, quadro_auto, prox_auto = nil, 0, 0
+local function leon_parado(ctx)
+    local function q(m) local ok, v = pcall(function() return ctx:call(m) end); return ok and v end
+    if q("get_IsIdle") ~= true or q("get_IsGround") ~= true then return false end
+    for _, m in ipairs({ "get_IsEventLocked", "get_IsTerrainAction", "get_IsMoveGimmickRide", "get_IsDoorPass", "get_IsDamaging",
+        "get_IsHolding", "get_IsAiming", "get_IsLadder", "get_IsBoat", "get_IsWeaponChanging", "get_IsReloading", "get_IsTalkActing" }) do
+        if q(m) == true then return false end
+    end
+    return true
+end
+re.on_frame(function()
+    quadro_auto = quadro_auto + 1
+    if not coop_itens_auto or #fila == 0 or quadro_auto % 10 ~= 3 then return end
+    pcall(function()
+        local cm = sdk.get_managed_singleton("chainsaw.CharacterManager")
+        local ctx = cm and cm:call("getPlayerContextRef")
+        if not ctx or not leon_parado(ctx) then parado_desde = nil; return end
+        parado_desde = parado_desde or os.clock()
+        if os.clock() - parado_desde < 1.0 then return end
+        parado_desde = nil
+        if os.clock() < (prox_auto or 0) then return end
+        local n = coop_itens_receber()
+        if n > 0 then L("recebido sozinho: " .. n) end
+        -- sobrou chave que nao deu (ex.: ainda nao esta no seu mapa): tenta de novo so daqui a 15 s
+        if #fila > 0 then prox_auto = os.clock() + 15 end
+    end)
+end)
+
 -- aviso discreto quando tem chave do parceiro esperando
 re.on_frame(function()
-    if #fila > 0 then
+    if #fila > 0 and not coop_itens_auto then
         draw.text(coop_idioma == "en" and "Partner's key waiting: F10 > Options > Receive now" or "Chave do parceiro esperando: F10 > Opcoes > Receber agora", 20, 340, 0xFF66CCEE)
     end
 end)

@@ -19,6 +19,7 @@ pcall(function()
     if c and c.depurar ~= nil then coop_depurar = c.depurar end -- v56: textos de teste
     if c and c.roupa_minha2 ~= nil then coop_roupa_minha = c.roupa_minha2 end -- v57: chave nova, o padrao mudou
     if c then coop_idioma = (c.idioma == "en") and "en" or "pt" end
+    if c and c.previsao ~= nil then coop_previsao = c.previsao end -- v74: prever o movimento do parceiro
 end)
 if coop_idioma == nil then coop_idioma = "en" end
 coop_meu_nome = coop_meu_nome or ""
@@ -28,7 +29,7 @@ coop_depurar = coop_depurar or false; coop_hud_limpo = not coop_depurar
 if coop_roupa_minha == nil then coop_roupa_minha = false end
 local function salvar_menu()
     json.dump_file("coop/menu.json", { ip = ip_digitado, nome = coop_meu_nome, nome_dele = coop_nome_dele,
-        colisao = coop_colisao, depurar = coop_depurar, roupa_minha2 = coop_roupa_minha, idioma = coop_idioma })
+        colisao = coop_colisao, depurar = coop_depurar, roupa_minha2 = coop_roupa_minha, idioma = coop_idioma, previsao = coop_previsao })
 end
 
 -- v71: texto no idioma escolhido (os outros scripts tem a mesma funcao, local)
@@ -155,6 +156,9 @@ local function aba_jogadores()
     if m7 then coop_roupa_minha = v7; salvar_menu() end
     imgui.text_colored(TR("Desligado: ele aparece com a roupa, as armas e as miras dele. Ligue so se ele ficar invisivel.",
         "Off: your partner shows up with their own outfit, weapons and sights. Turn it on only if they turn invisible."), CINZA)
+    -- v74: o boneco anda um pouco a frente (pela velocidade do parceiro) para compensar o tempo do pacote
+    local mp, vp = imgui.checkbox(TR("Prever o movimento do parceiro (menos atraso)", "Predict your partner's movement (less delay)") .. "##prever", coop_previsao ~= false)
+    if mp then coop_previsao = vp; salvar_menu() end
     -- v58: parceiro travado (coop_puxar.lua)
     if coop_puxar_parceiro then
         imgui.spacing()
@@ -210,6 +214,11 @@ local function aba_opcoes()
         local m2, v2 = imgui.checkbox(TR("Receber as chaves que o parceiro pegar", "Receive the keys your partner picks up") .. "##chaves", coop_itens_ligado())
         if m2 then coop_itens_ligado(v2) end
     end
+    -- v75: receber sozinho quando o Leon fica parado
+    if coop_itens_auto_ligar then
+        local ma, va = imgui.checkbox(TR("Receber sozinho (quando o Leon fica parado 1 s)", "Receive automatically (when Leon stands still for 1 s)") .. "##chaves_auto", coop_itens_auto == true)
+        if ma then coop_itens_auto_ligar(va) end
+    end
     if coop_itens_fila then
         local nf = coop_itens_fila()
         if nf > 0 then
@@ -232,6 +241,8 @@ local function aba_opcoes()
         if m8 then coop_portas_ligado(v8) end
         imgui.text_colored(coop_portas_qtd() .. TR(" porta(s) na lista do co-op", " door(s) on the co-op list"), CINZA)
         if imgui.button(TR("Limpar lista (jogo novo)", "Clear list (new game)") .. "##limpar") then coop_portas_limpar() end
+        imgui.text_colored(TR("A lista tambem zera sozinha quando voce comeca um jogo novo.",
+            "The list also clears by itself when you start a new game."), CINZA)
     end
     imgui.spacing()
     imgui.separator()

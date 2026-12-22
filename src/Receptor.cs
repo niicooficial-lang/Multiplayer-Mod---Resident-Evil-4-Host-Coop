@@ -86,25 +86,61 @@ static class Receptor
         }
     }
 
-    // grava so o pacote mais novo; se o jogo estiver lendo o arquivo naquela hora, tenta de novo logo depois
+    // v79: troca o arquivo inteiro de uma vez (o jogo ve o pacote velho ou o novo, nunca a metade)
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true, CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    static extern bool MoveFileEx(string de, string para, int flags);
+    const int MOVEFILE_REPLACE_EXISTING = 1;
+    static long contador;
+
+    // grava inteiro num arquivo temporario e troca de nome por cima do certo. Se o jogo estiver lendo naquela hora
+    // (a troca falha enquanto o arquivo esta aberto), tenta de novo a cada 1 ms; depois de 15 tentativas grava direto.
+    public static bool GravarInteiro(string arq, byte[] p)
+    {
+        string tmp = arq + ".tmp";
+        try
+        {
+            using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
+                fs.Write(p, 0, p.Length);
+            // primeiro tenta de novo quase na hora (o jogo segura o arquivo por menos de 1 ms), depois a cada 1 ms
+            for (int i = 0; i < 30; i++)
+            {
+                if (MoveFileEx(tmp, arq, MOVEFILE_REPLACE_EXISTING)) return true;
+                if (i < 20) Thread.SpinWait(4000); else Thread.Sleep(1);
+            }
+        }
+        catch { }
+        // jeito antigo (v65): grava direto sem trancar
+        for (int i = 0; i < 5; i++)
+        {
+            try
+            {
+                using (var fs = new FileStream(arq, FileMode.Create, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete))
+                    fs.Write(p, 0, p.Length);
+                return true;
+            }
+            catch { Thread.Sleep(2); }
+        }
+        return false;
+    }
+
+    // grava so o pacote mais novo
+    // v79: antes gravava direto no remote.json enquanto o jogo lia (o jogo abria o arquivo vazio ou pela metade
+    // varias vezes por segundo: o pacote era perdido, os inimigos e o boneco davam tranco e o log enchia de erro).
+    // Agora grava inteiro e troca de uma vez, e depois grava remote_n.json com um contador, para o jogo so ler o
+    // remote.json quando chega pacote novo.
     static void Gravador()
     {
+        string arqN = Path.Combine(Path.GetDirectoryName(remote), "remote_n.json");
         while (true)
         {
             chegou.WaitOne(200);
             byte[] p;
             lock (trava) { p = pendente; pendente = null; }
             if (p == null) continue;
-            for (int i = 0; i < 5; i++)
+            if (GravarInteiro(remote, p))
             {
-                // v65: grava sem trancar o arquivo, para o jogo nunca ficar esperando para ler
-                try
-                {
-                    using (var fs = new FileStream(remote, FileMode.Create, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete))
-                        fs.Write(p, 0, p.Length);
-                    break;
-                }
-                catch { Thread.Sleep(2); }
+                contador++;
+                GravarInteiro(arqN, System.Text.Encoding.ASCII.GetBytes("{\"n\":" + contador + "}"));
             }
         }
     }

@@ -1,4 +1,18 @@
 -- RE4 Coop v53: granadas do parceiro. Quando voce joga uma granada, o ponto e a direcao do arremesso vao no pacote.
+-- v79: registros (logs) gravados no maximo a cada 2 s, todos juntos, em vez de a cada linha nova (cada gravacao
+-- de arquivo custa ~1 ms no quadro; no meio do tiroteio eram varias por segundo)
+if not coop_log_gravar then
+    local pend, ult = {}, 0
+    function coop_log_gravar(arq, t) pend[arq] = t end
+    re.on_frame(function()
+        if next(pend) == nil then return end
+        local a = os.clock()
+        if a - ult < 2 then return end
+        ult = a
+        for arq, t in pairs(pend) do pcall(json.dump_file, arq, t, -1) end
+        pend = {}
+    end)
+end
 -- No outro PC o jogo joga uma granada de verdade do mesmo tipo, do mesmo ponto e na mesma direcao,
 -- entao ela voa, quica e explode no mesmo lugar, com o mesmo som e o mesmo efeito.
 -- A animacao de jogar ja vem pela pose do parceiro.
@@ -13,7 +27,7 @@ local feitas, falhas = 0, 0
 local eco_ligado, eco_n = false, 0
 local txt = "granadas: aguardando"
 local log = {}
-local function L(t) log[#log + 1] = os.date("%H:%M:%S ") .. t; if #log > 60 then table.remove(log, 1) end; pcall(json.dump_file, "coop/granadas_log.json", log) end
+local function L(t) log[#log + 1] = os.date("%H:%M:%S ") .. t; if #log > 60 then table.remove(log, 1) end; coop_log_gravar("coop/granadas_log.json", log) end
 
 function coop_granadas_ligado(v) if v ~= nil then ligado = v end; return ligado end
 
@@ -58,8 +72,19 @@ local ok_gancho, erro_gancho = pcall(function()
             if not w then return end -- granada de outro (Ashley, inimigo)
             local p = sdk.to_valuetype(args[3], "via.vec3")
             local q = sdk.to_valuetype(args[4], "via.Quaternion")
+            -- v74: o arco da granada vem da mira de quem joga (PredictionResult). Antes o outro PC usava a mira dele,
+            -- entao a granada caia em outro lugar. Agora o arco vai junto e o outro PC usa o mesmo.
+            local pd = nil
+            pcall(function()
+                local pr = this:get_field("PredictionResult")
+                if pr then
+                    local hp = pr:get_field("HitPos")
+                    pd = { pr:get_field("IsValid") and 1 or 0, pr:get_field("VelocityY"), pr:get_field("Gravity"), pr:get_field("HitTime"),
+                        pr:get_field("DistanceXZ"), hp.x, hp.y, hp.z, this:get_field("_IsLowThrow") and 1 or 0 }
+                end
+            end)
             seq = seq + 1
-            saida[#saida + 1] = { n = seq, w = w, p = { p.x, p.y, p.z }, q = { q.x, q.y, q.z, q.w }, t = os.clock() }
+            saida[#saida + 1] = { n = seq, w = w, p = { p.x, p.y, p.z }, q = { q.x, q.y, q.z, q.w }, t = os.clock(), pd = pd }
             L(string.format("voce jogou %d em %.2f %.2f %.2f", w, p.x, p.y, p.z))
         end)
     end, function(r) return r end)
@@ -71,11 +96,44 @@ L("script carregado, gancho do arremesso: " .. (ok_gancho and "ok" or ("erro " .
 function coop_lista_granadas()
     local agora, l, nova = os.clock(), {}, {}
     for _, e in ipairs(saida) do
-        if agora - e.t < 2.0 then nova[#nova + 1] = e; l[#l + 1] = { e.n, e.w, e.p, e.q } end
+        if agora - e.t < 2.0 then nova[#nova + 1] = e; l[#l + 1] = { e.n, e.w, e.p, e.q, e.pd } end
     end
     saida = nova
     return l
 end
+
+-- v74: coloca no seu gerador de granada o arco que o parceiro mirou, e segura esse arco por meio segundo
+-- (o jogo recalcula o arco pela SUA mira a cada quadro; nesse tempo o recalculo fica parado so nesse gerador)
+local forcar = nil   -- { a = endereco do gerador, pd = arco, ate = os.clock() }
+local function aplicar_arco(ger, pd)
+    local pr = ger:get_field("PredictionResult")
+    if not pr then return end
+    pr:set_field("IsValid", pd[1] == 1)
+    pr:set_field("VelocityY", pd[2])
+    pr:set_field("Gravity", pd[3])
+    pr:set_field("HitTime", pd[4])
+    pr:set_field("DistanceXZ", pd[5])
+    pr:set_field("HitPos", Vector3f.new(pd[6], pd[7], pd[8]))
+    pcall(function() pr:set_field("ShowLine", false) end)
+    pcall(function() ger:set_field("PredictionResult", pr) end) -- se for valor (struct), grava de volta
+    pcall(function() ger:set_field("_IsLowThrow", pd[9] == 1) end)
+end
+local function hook_arco(nome, pular)
+    pcall(function()
+        local m = sdk.find_type_definition("chainsaw.ThrowingGrenadeGenerator"):get_method(nome)
+        sdk.hook(m, function(args)
+            local f = forcar
+            if not f then return end
+            if os.clock() > f.ate then forcar = nil; return end
+            if sdk.to_int64(args[2]) ~= f.a then return end
+            pcall(function() aplicar_arco(sdk.to_managed_object(args[2]), f.pd) end)
+            if pular then return sdk.PreHookResult.SKIP_ORIGINAL end
+        end, function(r) return r end)
+    end)
+end
+hook_arco("updateTargetPrediction()", true)
+hook_arco("lateUpdate()", false)
+hook_arco("update()", false)
 
 -- 2) o parceiro jogou: o seu jogo joga a mesma granada
 local function jogar(ev)
@@ -93,14 +151,21 @@ local function jogar(ev)
     local rot = corpo:call("get_Transform"):call("get_Rotation")
     rot.x, rot.y, rot.z, rot.w = q[1], q[2], q[3], q[4]
     replicando = true
+    local pd = ev[5]
+    local tem_arco = type(pd) == "table" and #pd >= 9
     local ok, e = pcall(function()
+        if tem_arco then
+            pcall(aplicar_arco, g.ger, pd)
+            forcar = { a = g.ger:get_address(), pd = pd, ate = os.clock() + 0.5 }
+        end
         local info = g.ger:call("getGenerateInfo()")
         g.ger:call(SIG_PREPARA, info, g.gun)
         g.ger:call(SIG_FOGO, Vector3f.new(p[1], p[2], p[3]), rot)
     end)
     replicando = false
     if ok then feitas = feitas + 1 else falhas = falhas + 1 end
-    L(string.format("parceiro jogou %s em %.2f %.2f %.2f: %s", tostring(w), p[1], p[2], p[3], ok and "ok" or ("erro " .. tostring(e))))
+    L(string.format("parceiro jogou %s em %.2f %.2f %.2f%s: %s", tostring(w), p[1], p[2], p[3],
+        tem_arco and string.format(" (arco ate %.1f %.1f %.1f)", pd[6], pd[7], pd[8]) or " (sem arco: parceiro com versao antiga)", ok and "ok" or ("erro " .. tostring(e))))
 end
 
 re.on_frame(function()
@@ -110,7 +175,7 @@ re.on_frame(function()
         if coop_eco or coop_parceiro_teste ~= nil then
             if not eco_ligado then eco_ligado, eco_n = true, seq end
             for _, ev in ipairs(saida) do
-                if ev.n > eco_n and os.clock() - ev.t >= 1.5 then eco_n = ev.n; jogar({ ev.n, ev.w, ev.p, ev.q }) end
+                if ev.n > eco_n and os.clock() - ev.t >= 1.5 then eco_n = ev.n; jogar({ ev.n, ev.w, ev.p, ev.q, ev.pd }) end
             end
             txt = string.format("granadas TESTE: %d jogadas de novo, %d falharam", feitas, falhas)
             return
@@ -142,3 +207,10 @@ end)
 
 coop_extras = coop_extras or {}
 coop_extras.gr = coop_lista_granadas
+
+-- v80: save carregado (o posicao.lua chama uns 2 s depois): esquece o que era da partida anterior,
+-- como o Reset scripts fazia. Opcoes e escolhas do menu ficam.
+coop_ao_carregar = coop_ao_carregar or {}
+coop_ao_carregar[#coop_ao_carregar + 1] = function()
+    forcar = nil
+end

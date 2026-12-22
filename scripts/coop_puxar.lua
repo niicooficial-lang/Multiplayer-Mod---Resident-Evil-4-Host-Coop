@@ -1,4 +1,18 @@
 -- v58: puxar o parceiro travado para perto de voce.
+-- v79: registros (logs) gravados no maximo a cada 2 s, todos juntos, em vez de a cada linha nova (cada gravacao
+-- de arquivo custa ~1 ms no quadro; no meio do tiroteio eram varias por segundo)
+if not coop_log_gravar then
+    local pend, ult = {}, 0
+    function coop_log_gravar(arq, t) pend[arq] = t end
+    re.on_frame(function()
+        if next(pend) == nil then return end
+        local a = os.clock()
+        if a - ult < 2 then return end
+        ult = a
+        for arq, t in pairs(pend) do pcall(json.dump_file, arq, t, -1) end
+        pend = {}
+    end)
+end
 -- F5 (ou F10 > Jogadores > Puxar parceiro): manda um pedido no pacote (campo pu).
 -- No PC do parceiro, este mesmo script le o pedido e leva o Leon DELE para um ponto
 -- do caminho por onde voce acabou de andar (chao que com certeza existe), 1 a 2 m atras de voce.
@@ -18,7 +32,7 @@ local log_linhas = {}
 local function L(m)
     log_linhas[#log_linhas + 1] = os.date("%H:%M:%S") .. " " .. m
     if #log_linhas > 30 then table.remove(log_linhas, 1) end
-    pcall(json.dump_file, "coop/puxar_log.json", log_linhas)
+    coop_log_gravar("coop/puxar_log.json", log_linhas)
 end
 
 local function TR(pt, en) if coop_idioma == "en" then return en end return pt end local function avisar(t, seg, cor)

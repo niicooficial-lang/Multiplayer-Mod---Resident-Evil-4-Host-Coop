@@ -113,3 +113,11 @@ re.on_frame(function()
     end
     if not coop_hud_limpo then draw.text(txt, 20, 140, 0xFFFFCC66) end
 end)
+
+-- v80: save carregado (o posicao.lua chama uns 2 s depois): esquece o que era da partida anterior,
+-- como o Reset scripts fazia. Opcoes e escolhas do menu ficam.
+coop_ao_carregar = coop_ao_carregar or {}
+coop_ao_carregar[#coop_ao_carregar + 1] = function()
+    guids, ligadas, pedidas, flag_ids = {}, {}, {}, {}
+    estavel_desde, ultima_pos, coletado_em = nil, nil, nil
+end

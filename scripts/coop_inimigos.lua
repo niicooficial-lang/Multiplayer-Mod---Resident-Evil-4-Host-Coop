@@ -1,4 +1,8 @@
 -- RE4 Coop v29: inimigos iguais nos dois jogos (vida, posicao, acoes e morte).
+-- v79: dano somado dos dois (dd), velocidade da animacao medida, cachorros ate 14 m/s, altura de quem voa,
+-- troca de dono mais calma, golpe nos mortos que continuavam agindo (RPG).
+-- v80: chefes grandes sincronizados inteiros com ajuste proprio (dono = quem hospeda, sem teletransporte, mistura
+-- de animacao mais longa); Del Lago (no barco) so divide a vida. Estado zerado sozinho ao carregar um save.
 -- Cada inimigo tem um codigo fixo (SpawnerID) igual nos dois PCs.
 -- Um dos dois "controla" cada inimigo: quem esta mais perto, ou quem acertou ele por ultimo.
 -- Quem controla manda posicao, direcao e a animacao que esta tocando; o outro jogo segue.
@@ -9,6 +13,7 @@ local lista_envio = {}
 local parceiro_pos = nil
 local meus, dele, danos, caidos, sumiram = 0, 0, 0, 0, 0
 local ping_txt, ping_cor = nil, 0xFFFFFFFF
+local ping_num = 0
 local mortes_log = {}
 local todos_ctx, repetidos, mortos_por_lugar = {}, {}, {}
 local eu_pos = nil
@@ -51,6 +56,20 @@ end
 -- Entao o modo chefe e um botao no F10 (Opcoes): voce liga na luta de chefe e desliga depois.
 -- Com ele ligado, inimigo com vida maxima a partir de 5000 vira chefe (Krauser fase 1 tem 5500).
 CHEFE_VIDA = 5000
+local CHEFE_AUTO = 20000
+-- v80: o seu Leon esta num barco (luta do Del Lago); lido uma vez por quadro no on_frame
+local no_barco = false
+-- v80: quem hospeda manda nos chefoes (lido do status.json que o exe grava, a cada 2 s)
+local host_lido_em, host_modo = -10, nil
+local function sou_host()
+    if os.clock() - host_lido_em > 2 then
+        host_lido_em = os.clock()
+        local ok, st = pcall(json.load_file, "coop/status.json")
+        if ok and type(st) == "table" and type(st.modo) == "string" then host_modo = st.modo end
+    end
+    if host_modo == "hospedar" then return true elseif host_modo == "entrar" then return false end
+    return nil
+end
 coop_modo_chefe = coop_modo_chefe or false
 local function eh_chefe(s, c, hp, v)
     if not s.tipo_chefe then
@@ -63,7 +82,19 @@ local function eh_chefe(s, c, hp, v)
     end
     -- na lista coop/chefes.json (escrita a mao): true = sempre chefe, false = nunca chefe
     local l = chefes[s.tipo_chefe]
-    s.chefe = (l == true) or (l ~= false and coop_modo_chefe and s.mx >= CHEFE_VIDA)
+    -- v80: chefe grande de verdade (vida maxima a partir de 20000 e que o jogo nao marca como inimigo comum
+    -- ChCommonEm: El Gigante, Verdugo e os outros chefes de luta) = "chefao". O melhor e que ele siga o
+    -- parceiro em posicao e golpes (v79 so dividia a vida). Entao o chefao e sincronizado inteiro, com um ajuste
+    -- proprio para nao tremer nem pular: quem hospeda manda nele a luta toda (sem trocar de dono), sem teletransporte
+    -- e com a troca de animacao mais suave (veja chefao nas partes de posicao e animacao).
+    -- So o Del Lago (luta de barco: chefao enquanto o seu Leon esta no barco) fica so com a vida e a morte divididas.
+    -- O Modo chefe do F10 continua deixando so a vida dividida para quem tem 5000 ou mais, como antes.
+    if s.comum == nil then
+        s.comum = false
+        pcall(function() s.comum = c:get_type_definition():is_a("chainsaw.ChCommonEmContext") == true end)
+    end
+    s.chefao = l ~= false and s.mx >= CHEFE_AUTO and not s.comum
+    s.chefe = (l == true) or (l ~= false and ((coop_modo_chefe and s.mx >= CHEFE_VIDA) or (s.chefao and no_barco)))
     if s.chefe then s.queda_ok, s.reforcou = true, true end
     return s.chefe
 end
@@ -79,19 +110,40 @@ end)
 -- Cobra (Ch8g2z0, KindID 81107): quando um matava e o outro tentava matar, o jogo do outro ficava
 -- tocando o som dela sem parar. Agora a cobra de cada um e so dele.
 local FORA_DO_COOP = { [81107] = true }
+local kind_cache, kind_n = {}, 0
 local function fora_do_coop(c)
-    local ok, k = pcall(function() return c:call("get_KindID") end)
-    return ok and k ~= nil and FORA_DO_COOP[k] == true
+    -- v79: a especie de cada inimigo fica guardada (antes era perguntada ao jogo todo quadro)
+    local a = c:get_address()
+    local r = a and kind_cache[a]
+    if r == nil then
+        local ok, k = pcall(function() return c:call("get_KindID") end)
+        r = ok and k ~= nil and FORA_DO_COOP[k] == true
+        if a then
+            kind_n = kind_n + 1
+            if kind_n > 500 then kind_n, kind_cache = 0, {} end
+            kind_cache[a] = r
+        end
+    end
+    return r
 end
 
 local function r3(n) return math.floor(n * 1000 + 0.5) / 1000 end
 local function st(id) local s = S[id]; if not s then s = {}; S[id] = s end; return s end
 
+-- v79: o codigo de cada inimigo (SpawnerID em texto) fica guardado por 30 quadros. Antes era lido e convertido
+-- em texto todo quadro para cada inimigo (pesado com muitos inimigos na tela).
+local cod_cache, cod_limpo = {}, 0
 local function codigo(c)
+    local a = c:get_address()
+    local e = a and cod_cache[a]
+    if e and frame - e[2] < 30 then return e[1] end
     local id = c:call("get_SpawnerID")
     if not id then return nil end
     local ok, s = pcall(function() return id:call("ToString()") end)
-    return ok and s or nil
+    s = ok and s or nil
+    if a and s then cod_cache[a] = { s, frame } end
+    if frame - cod_limpo > 1800 then cod_limpo = frame; cod_cache = {} end
+    return s
 end
 
 local function corpo_tr(c)
@@ -182,6 +234,7 @@ end
 -- os outros continuam como antes (zera a vida). As tentativas ficam fora de S, porque o golpe sobe a vida
 -- para 1 por um instante e o on_frame zera o estado de quem "voltou a viver".
 local G = {}
+local G2 = {} -- v79: golpes nos inimigos comuns mortos pelo parceiro que continuavam agindo (RPG)
 local function morte_do_parceiro(id, s, c, hp)
     if (s.mx or 0) >= GRANDE or s.chefe then
         s.queda_ok, s.reforcou, s.grande_morto = true, true, true -- nada de queda forcada nem sobe-e-desce da vida
@@ -269,6 +322,7 @@ local function processar_remoto(r)
     if not r or not r.e then return end
     if r.x then parceiro_pos = { r.x, r.y, r.z } end
     local agora = os.clock()
+    local tp = type(r.t) == "number" and r.t or nil -- v79: hora do pacote no relogio do parceiro
     local ids_dele = {}
     for _, it in ipairs(r.e) do if it.id then ids_dele[it.id] = true end end
     for _, it in ipairs(r.e) do
@@ -307,13 +361,42 @@ local function processar_remoto(r)
         if c then
             local s = st(id)
             -- o parceiro acertou esse inimigo: ele passa a controlar (a nao ser que eu tambem tenha acabado de acertar)
-            if it.c and not (s.claim_ate and frame < s.claim_ate) then
+            -- v80: chefao nao troca de dono por tiro (quem hospeda manda nele a luta toda)
+            if it.c and not s.chefao and not (s.claim_ate and frame < s.claim_ate) then
                 s.dono, s.trava = "ele", frame + 300
             end
             -- vida: aplica o dano que o parceiro deu
             local hp = c:call("get_HitPoint")
             local atual = hp and hp:call("get_CurrentHitPoint")
-            if atual and it.hp and atual > 0 and it.hp < atual then
+            -- v79: dano somado. O parceiro manda quanto dano ELE deu no total (dd). Antes so a vida era comparada:
+            -- quando os dois atiravam no mesmo inimigo ao mesmo tempo (chefes!), ficava valendo so o dano maior e o
+            -- outro se perdia, e a vida subia e descia. Agora cada dano do parceiro entra uma vez so, somado ao seu.
+            local dd_delta = nil
+            if type(it.dd) == "number" then
+                if s.dd_dele == nil or it.dd < s.dd_dele then
+                    s.dd_dele = it.dd -- primeiro pacote (ou o parceiro recomecou a conta): so acerta pela vida, abaixo
+                else
+                    dd_delta = it.dd - s.dd_dele
+                    s.dd_dele = it.dd
+                end
+            end
+            if dd_delta and atual and it.hp and it.hp > 0 then
+                if dd_delta > 0 and atual > 0 then
+                    if dd_delta >= atual then
+                        -- o seu dano + o dele passou da vida: morre aqui tambem (antes de chegar o pacote com vida 0)
+                        morte_do_parceiro(id, s, c, hp)
+                        s.morte_parceiro = s.morte_parceiro or frame
+                        s.ultimo_hp = 0
+                    else
+                        if not pcall(function() hp:call("addDamage", dd_delta) end) then
+                            pcall(function() hp:call("set_CurrentHitPoint", atual - dd_delta) end)
+                        end
+                        s.ultimo_hp = atual - dd_delta
+                    end
+                    s.esperado_ate = frame + 3
+                    danos = danos + 1
+                end
+            elseif atual and it.hp and atual > 0 and it.hp < atual then
                 if it.hp <= 0 then
                     morte_do_parceiro(id, s, c, hp)
                     s.morte_parceiro = s.morte_parceiro or frame
@@ -323,6 +406,7 @@ local function processar_remoto(r)
                     end
                 end
                 s.ultimo_hp = math.max(it.hp, 0)
+                s.esperado_ate = frame + 3
                 danos = danos + 1
             elseif it.hp and it.hp <= 0 and atual and atual <= 0 and not c:call("get_IsProcessedCharacterOnDead") then
                 morte_do_parceiro(id, s, c, hp)
@@ -335,31 +419,48 @@ local function processar_remoto(r)
             if it.m then
                 local an = s.anim
                 if an and an[1] == it.m[1] and an[2] == it.m[2] then
-                    an[3], an.t = it.m[3], agora
+                    -- v79: mede a velocidade da animacao do parceiro (quadros por segundo, pelo relogio de quem manda).
+                    -- Antes contava sempre 60 por segundo; animacao mais rapida ou mais lenta (cachorro correndo,
+                    -- novistador voando) saia do ponto e era corrigida aos trancos.
+                    if tp and an.tp and tp > an.tp and tp - an.tp < 0.5 then
+                        local df = it.m[3] - an[3]
+                        if df > 0 then
+                            local vel = df / (tp - an.tp)
+                            if vel > 5 and vel < 240 then an.vel = an.vel and (an.vel * 0.7 + vel * 0.3) or vel end
+                        end
+                    end
+                    an[3], an.t, an.tp = it.m[3], agora, tp
                 else
-                    s.anim = { it.m[1], it.m[2], it.m[3], t = agora, nova = true }
+                    s.anim = { it.m[1], it.m[2], it.m[3], t = agora, tp = tp, nova = true }
                 end
             end
             -- posicao e direcao de quem controla
             if it.d and s.dono ~= "eu" then
                 local a = s.alvo
                 -- velocidade estimada entre dois pacotes, para prever onde ele esta entre um pacote e outro
-                if a and a.t and (it.x ~= a[1] or it.z ~= a[3]) then
-                    local dt = agora - a.t
+                -- v79: subir e descer sem andar (novistador voando, cachorro pulando) tambem conta como movimento;
+                -- antes a altura nova so era guardada se ele andasse para os lados
+                if a and a.t and (it.x ~= a[1] or it.z ~= a[3] or it.y ~= a[2]) then
+                    -- v79: tempo entre os pacotes pelo relogio de quem manda (o tempo de chegada aqui oscila com a rede)
+                    local dt = (tp and a.tp and tp > a.tp) and (tp - a.tp) or (agora - a.t)
                     if dt > 0.01 and dt < 0.5 then
                         -- v48: so preve o movimento no chao; prever subida/descida jogava inimigo no teto
                         local vx, vy, vz = (it.x - a[1]) / dt, 0, (it.z - a[3]) / dt
-                        if math.sqrt(vx * vx + vz * vz) > 6 then vx, vy, vz = 0, 0, 0 end
+                        -- v79: limite de 6 para 14 m/s. Cachorro correndo passava de 6 e ficava sem previsao nenhuma
+                        -- (chegava atrasado e era puxado aos trancos)
+                        if math.sqrt(vx * vx + vz * vz) > 14 then vx, vy, vz = 0, 0, 0 end
                         local o = s.vel or { 0, 0, 0 }
                         s.vel = { o[1] + (vx - o[1]) * 0.5, o[2] + (vy - o[2]) * 0.5, o[3] + (vz - o[3]) * 0.5 }
+                        local vyr = math.abs(it.y - a[2]) / dt
+                        s.vy_rem = (s.vy_rem or 0) * 0.5 + math.min(vyr, 20) * 0.5
                     end
-                    s.alvo = { it.x, it.y, it.z, it.q, t = agora }
+                    s.alvo = { it.x, it.y, it.z, it.q, t = agora, tp = tp }
                 elseif not a then
-                    s.alvo = { it.x, it.y, it.z, it.q, t = agora }
+                    s.alvo = { it.x, it.y, it.z, it.q, t = agora, tp = tp }
                 else
                     -- parado: zera a velocidade e renova o tempo
-                    a[4], a.t = it.q, agora
-                    s.vel = nil
+                    a[4], a.t, a.tp = it.q, agora, tp
+                    s.vel, s.vy_rem = nil, 0
                 end
             end
         end
@@ -387,6 +488,9 @@ re.on_frame(function()
         local ctxp = cm:call("getPlayerContextRef")
         local eu = ctxp and ctxp:call("get_Position")
         eu_pos = eu and { eu.x, eu.y, eu.z } or nil
+        local nb = false
+        pcall(function() nb = ctxp and ctxp:call("get_IsBoat") == true end)
+        no_barco = nb == true
         local n = lista:call("get_Count")
         local envio, vivos = {}, 0
         meus, dele = 0, 0
@@ -412,9 +516,12 @@ re.on_frame(function()
                 if (s.mx or 0) >= GRANDE then pcall(function() grandes_novo[c:call("get_BodyGameObject"):get_address()] = true end) end
                 -- voce tirou vida dele (nao veio do parceiro): voce passa a controlar
                 if s.ultimo_hp and v < s.ultimo_hp then
-                    s.dono, s.trava, s.claim_ate = "eu", frame + 300, frame + 30
+                    if not s.chefao then s.dono, s.trava, s.claim_ate = "eu", frame + 300, frame + 30 end
+                    s.dd_meu = (s.dd_meu or 0) + (s.ultimo_hp - v) -- v79: dano que VOCE deu (vai no pacote)
                 end
-                s.ultimo_hp = v
+                -- v79: logo depois de aplicar o dano do parceiro, espera ate 3 quadros a vida chegar no valor certo
+                -- (se o jogo aplicar o dano com atraso, nao conta como dano seu e nao devolve o dano para ele)
+                if not (s.esperado_ate and frame <= s.esperado_ate and v > (s.ultimo_hp or v)) then s.ultimo_hp = v end
                 if v <= 0 and not s.morto_em then s.morto_em = frame end
                 -- vida zerada mas ainda andando: manda o jogo processar a morte
                 -- so mexe se ele nao estiver tocando uma animacao de morte (grupo 3); se ja estiver caindo, deixa
@@ -438,6 +545,26 @@ re.on_frame(function()
                     s.morto_remoto = s.morto_remoto or frame
                     -- v32: e toca a queda, para nao ficar um morto de pe
                     s.morte_parceiro = s.morte_parceiro or frame
+                end
+                -- v79: morto pelo parceiro mas ainda AGINDO aqui (o soldado da ilha com RPG continuava atirando,
+                -- porque so zerar a vida nao faz o jogo dele processar a morte). Depois de ~0,7 s, se o jogo daqui
+                -- ainda nao processou a morte e ele nao esta tocando nenhuma animacao de morte, leva o mesmo golpe
+                -- dos inimigos grandes (um tiro de verdade com dano maior que a vida). Ate 3 vezes, 1 s entre elas.
+                -- Quem ja esta caindo (aldeoes, cultistas) nao e tocado.
+                if v <= 0 and s.morte_parceiro and not s.chefe and (s.mx or 0) < GRANDE and frame - s.morte_parceiro >= 40 then
+                    local g = G2[id]
+                    if (not g or (g.n < 3 and os.clock() - g.t >= 1.0)) and not c:call("get_IsProcessedCharacterOnDead") then
+                        local lay = camada(s, c)
+                        local bk = nil
+                        if lay then pcall(function() bk = lay:call("get_MotionBankID") end) end
+                        local aq = quedas[tipo_de(s, c)]
+                        if bk and not banco_morte(bk, aq) and not (s.queda_mot and bk == s.queda_mot[1]) then
+                            g = g or { n = 0 }
+                            g.n, g.t = g.n + 1, os.clock()
+                            G2[id] = g
+                            golpear(s, c, hp)
+                        end
+                    end
                 end
                 -- v31: anota a animacao de cada inimigo nos primeiros 2 s depois da morte (coop/mortes.json)
                 if s.morto_em then
@@ -464,16 +591,28 @@ re.on_frame(function()
                 s.colado = (eu and pe and (pe.x - eu.x) ^ 2 + (pe.y - eu.y) ^ 2 + (pe.z - eu.z) ^ 2 < 2.56) or false
                 if s.colado and v > 0 then s.dono = "eu" end
                 -- dono por distancia (quando ninguem acertou ele agora ha pouco)
-                if eu and pe and v > 0 and (not s.trava or frame > s.trava) then
+                -- v79: troca de dono por distancia so com 5 m de diferenca (antes 3) e no maximo a cada 1,5 s.
+                -- Perto do meio do caminho entre os dois o inimigo trocava de dono varias vezes e dava tranco a cada troca.
+                if eu and pe and v > 0 and (not s.trava or frame > s.trava) and frame - (s.dono_em or -1000) > 90 then
                     local dl = math.sqrt((pe.x - eu.x) ^ 2 + (pe.y - eu.y) ^ 2 + (pe.z - eu.z) ^ 2)
                     local dr = parceiro_pos and math.sqrt((pe.x - parceiro_pos[1]) ^ 2 + (pe.y - parceiro_pos[2]) ^ 2 + (pe.z - parceiro_pos[3]) ^ 2) or 1e9
+                    local antes = s.dono
                     if not s.dono then s.dono = (dl <= dr) and "eu" or "ele"
-                    elseif s.dono == "eu" and dr + 3 < dl then s.dono = "ele"
-                    elseif s.dono == "ele" and dl + 3 < dr then s.dono = "eu" end
+                    elseif s.dono == "eu" and dr + 5 < dl then s.dono = "ele"
+                    elseif s.dono == "ele" and dl + 5 < dr then s.dono = "eu" end
+                    if antes and s.dono ~= antes then s.dono_em = frame end
+                end
+                -- v80: chefao: quem hospeda manda nele a luta toda (trocar de dono no meio da luta fazia ele pular).
+                -- Agarrando o seu Leon (colado), o seu jogo cuida dele enquanto durar. Sem saber quem hospeda, fica
+                -- com a regra da distancia.
+                if s.chefao and not s.chefe and v > 0 then
+                    local h = sou_host()
+                    if s.colado then s.dono = "eu"
+                    elseif h ~= nil then s.dono = h and "eu" or "ele" end
                 end
                 if not s.dono then s.dono = "eu" end
                 if v > 0 then if s.dono == "eu" then meus = meus + 1 else dele = dele + 1 end end
-                local item = { id = id, hp = v }
+                local item = { id = id, hp = v, dd = math.floor(s.dd_meu or 0) }
                 if s.claim_ate and frame < s.claim_ate then item.c = 1 end
                 if s.dono == "eu" and pe and (v > 0 or frame - (s.morto_em or frame) < 300) then
                     local q = c:call("get_Rotation")
@@ -501,7 +640,7 @@ re.on_frame(function()
         coop_inimigos_grandes = grandes_novo
         if mortes_mudou and (frame + 60) % 180 == 0 then
             mortes_mudou = false
-            pcall(function() json.dump_file("coop/mortes.json", mortes_log) end)
+            pcall(function() json.dump_file("coop/mortes.json", mortes_log, -1) end) -- v79: sem recuo (arquivo menor)
         end
         if tipos_mudou and frame % 120 == 0 then
             tipos_mudou = false
@@ -527,6 +666,7 @@ re.on_frame(function()
         local pj = json.load_file("coop/ping.json")
         if pj then
             local p = tonumber(pj.ping) or -1
+            ping_num = (p > 0) and math.min(p, 300) or 0 -- v75: usado para prever o inimigo (metade do ping = tempo de ida)
             if p < 0 then
                 ping_txt, ping_cor = "ping: sem conexao com o parceiro", 0xFF5555FF
             else
@@ -547,8 +687,10 @@ re.on_pre_application_entry("LateUpdateBehavior", function()
         local dt = ultimo_t and (agora - ultimo_t) or 0.016
         ultimo_t = agora
         if dt <= 0 or dt > 0.1 then dt = 0.016 end
-        local kpos = 1 - math.exp(-dt * 8)
-        local krot = 1 - math.exp(-dt * 12)
+        -- v75: puxa mais rapido (antes 8 e 12: o inimigo chegava ~0,1 s depois de onde estava no outro PC)
+        local kpos = 1 - math.exp(-dt * 18)
+        local krot = 1 - math.exp(-dt * 20)
+        local ida = (ping_num or 0) / 2000
         for id, s in pairs(S) do
             local c = por_id[id]
             local a = s.alvo
@@ -564,25 +706,44 @@ re.on_pre_application_entry("LateUpdateBehavior", function()
                     local v = s.vel
                     if v then
                         -- v48: preve no maximo 0,1 s, para nao passar o inimigo para o outro lado da parede
-                        local e = math.min(agora - a.t, 0.1)
+                        -- v75: conta tambem o tempo de viagem do pacote (metade do ping), no maximo 0,12 s
+                        local e = math.min(agora - a.t + ida, 0.12)
                         tx, tz = tx + v[1] * e, tz + v[3] * e
                     end
                     local dx, dy, dz = tx - p.x, ty - p.y, tz - p.z
                     local d2h = dx * dx + dz * dz
                     if d2h > 900 then
                         -- v65: mais de 30 m de diferenca nao e atraso de rede, e inimigo trocado: nao mexe
+                    elseif s.chefao then
+                        -- v80: chefao nunca e teletransportado. Desliza ate o ponto do parceiro (mais rapido quando esta
+                        -- longe, no maximo 12 m/s), e a altura segue sempre (Verdugo no teto, Gigante pulando).
+                        local dist = math.sqrt(d2h + dy * dy)
+                        if dist > 0.05 then
+                            local k = kpos
+                            if dist > 2 then k = math.min(1, kpos * 2) end
+                            local passo = math.min(dist * k, 12 * dt)
+                            local f = passo / dist
+                            p.x, p.y, p.z = p.x + dx * f, p.y + dy * f, p.z + dz * f
+                            tr:call("set_Position", p)
+                        end
                     elseif d2h > 64 then
                         -- longe demais (mais de 8 m): pula direto para onde ele esta no outro PC
                         p.x, p.y, p.z = tx, ty, tz
                         tr:call("set_Position", p)
-                    elseif d2h > 0.01 or math.abs(dy) > 1.5 then
-                        local k = kpos
-                        if d2h > 4 then k = math.min(1, kpos * 3) end
-                        p.x, p.z = p.x + dx * k, p.z + dz * k
-                        -- v48: a altura fica com o jogo daqui (chao, escada, gravidade);
-                        -- so corrige devagar se a diferenca for grande, como andar de cima e de baixo
-                        if math.abs(dy) > 1.5 then p.y = p.y + dy * k * 0.3 end
-                        tr:call("set_Position", p)
+                    else
+                        -- v79: subindo ou descendo rapido no outro PC (novistador voando, cachorro pulando):
+                        -- a altura segue tambem, senao ele voava num PC e andava no chao no outro
+                        local voa = (s.vy_rem or 0) > 0.8 and math.abs(dy) > 0.15
+                        if d2h > 0.01 or math.abs(dy) > 1.5 or voa then
+                            local k = kpos
+                            if d2h > 4 then k = math.min(1, kpos * 3) end
+                            p.x, p.z = p.x + dx * k, p.z + dz * k
+                            -- v48: a altura fica com o jogo daqui (chao, escada, gravidade);
+                            -- so corrige devagar se a diferenca for grande, como andar de cima e de baixo
+                            if voa then p.y = p.y + dy * k
+                            elseif math.abs(dy) > 1.5 then p.y = p.y + dy * k * 0.3 end
+                            tr:call("set_Position", p)
+                        end
                     end
                     local r = a[4]
                     if r then
@@ -654,25 +815,46 @@ re.on_pre_application_entry("UpdateMotion", function()
                     elseif proc then
                         -- v65: morte ja processada aqui, com outra animacao do proprio jogo: nao insiste mais
                         s.queda_ok = true
+                    elseif frame - s.queda_ini > 75 or (s.insistiu or 0) >= 2 then
+                        -- v75: depois de ~1,2 s (ou 2 insistencias) para de brigar com o jogo daqui. Antes insistia na
+                        -- queda a cada 10 quadros por 5 s: o corpo no chao ficava trocando de animacao e girando.
+                        s.queda_ok = true
                     elseif not banco_morte(b, aq) and b ~= s.queda_mot[1] and frame - (s.troca_em or -100) >= 10 then
                         -- a IA daqui tentou outra coisa: volta para a queda, no ponto certo
                         trocar(s, lay, s.queda_mot[1], s.queda_mot[2], frame - s.queda_ini, 4.0)
                         s.troca_em = frame
+                        s.insistiu = (s.insistiu or 0) + 1
                     end
                 end
             elseif c and s.dono == "ele" and an and not s.morto_em and not s.colado and not s.chefe and agora - an.t < 0.5 then
                 local lay = camada(s, c)
                 if lay then
-                    local alvo = an[3] + math.min(agora - an.t, 0.25) * 60
+                    -- v75: a animacao tambem conta o tempo de viagem do pacote (metade do ping)
+                    -- v79: com a velocidade medida da animacao do parceiro (antes sempre 60 quadros por segundo)
+                    local alvo = an[3] + math.min(agora - an.t + (ping_num or 0) / 2000, 0.3) * (an.vel or 60)
                     local b, m = lay:call("get_MotionBankID"), lay:call("get_MotionID")
                     if b ~= an[1] or m ~= an[2] then
-                        if an.nova or frame - (s.troca_em or -100) >= 10 then
-                            trocar(s, lay, an[1], an[2], alvo, 4.0)
+                        -- v79: a IA daqui trocou a animacao: volta para a do parceiro depois de 3 quadros (antes 10).
+                        -- Com 10 quadros o inimigo mostrava a animacao errada por um sexto de segundo e voltava, o que
+                        -- aparecia como tranco (cachorros, novistadores). Se a IA daqui insistir muito (mais de 8 vezes
+                        -- num segundo), espera 15 quadros entre as voltas para nao ficar piscando.
+                        if os.clock() - (s.ins_t or 0) > 1 then s.ins_t, s.ins_n = os.clock(), 0 end
+                        local espera = (s.ins_n or 0) >= 8 and 15 or 3
+                        -- v80: chefao: mistura mais longa (6 quadros na troca, 4 na volta) e volta depois de 6 quadros
+                        -- (20 se a IA daqui insistir muito), para o golpe seguir o parceiro sem o corpo dar solavanco
+                        local mist_nova, mist_volta = 4.0, 2.0
+                        if s.chefao then
+                            espera = (s.ins_n or 0) >= 6 and 20 or 6
+                            mist_nova, mist_volta = 6.0, 4.0
+                        end
+                        if an.nova or frame - (s.troca_em or -100) >= espera then
+                            trocar(s, lay, an[1], an[2], alvo, an.nova and mist_nova or mist_volta)
+                            if not an.nova then s.ins_n = (s.ins_n or 0) + 1 end
                             s.troca_em, an.nova = frame, false
                         end
-                    elseif frame - (s.acerto_em or -100) >= 10 then
+                    elseif frame - (s.acerto_em or -100) >= (s.chefao and 10 or 6) then
                         local f = lay:call("get_Frame")
-                        if f and math.abs(f - alvo) > 6 then pcall(function() lay:call("set_Frame", alvo) end) end
+                        if f and math.abs(f - alvo) > (s.chefao and 8 or 5) then pcall(function() lay:call("set_Frame", alvo) end) end
                         s.acerto_em = frame
                     end
                 end
@@ -690,3 +872,13 @@ re.on_draw_ui(function()
         imgui.tree_pop()
     end
 end)
+
+-- v80: save carregado (o posicao.lua chama coop_ao_carregar uns 2 s depois do jogo aplicar o save):
+-- esquece todos os inimigos e comeca do zero, como o Reset scripts fazia. As quedas aprendidas e as opcoes ficam.
+coop_ao_carregar = coop_ao_carregar or {}
+coop_ao_carregar[#coop_ao_carregar + 1] = function()
+    S, G, G2, por_id, todos_ctx, repetidos, mortos_por_lugar = {}, {}, {}, {}, {}, {}, {}
+    cod_cache, kind_cache, modelo_por_go, lista_envio = {}, {}, {}, {}
+    seq_processado, ultimo_t = -1, nil
+    meus, dele, danos, caidos, sumiram = 0, 0, 0, 0, 0
+end

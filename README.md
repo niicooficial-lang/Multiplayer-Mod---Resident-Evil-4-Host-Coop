@@ -4,10 +4,58 @@ Two-player online co-op for Resident Evil 4 (2023, Steam), made with REFramework
 and a small Windows console program (`RE4Coop.exe`) that installs the scripts and sends the
 game data between the two PCs.
 
-Author: Kovacs. This is the source code of `RE4Coop-v73.exe` (version 1.0.2). Version 1.0 on
+Author: Kovacs. This is the source code of `RE4Coop-v80.exe` (version 1.0.9). Version 1.0 on
 Nexus Mods is `RE4Coop-v73.exe`; see "Changes" below for what is different.
 
 ## Changes
+
+- v80 (1.0.9): bosses are fully synced again (position and attacks follow the host), tuned so they
+  do not shake or teleport: the host always controls a big boss (20000+ HP, not a common enemy), no teleport,
+  smooth slide up to 12 m/s with height, longer animation blends. Del Lago (player on the boat) only shares
+  health and death. Automatic reset: when a save is loaded, the co-op scripts clear their state by themselves
+  (like REFramework's Reset scripts); the co-op door list still resets only on a new game.
+
+- v79 (1.0.8): smoother enemies and bosses, lighter per frame. The bridge now replaces remote.json in one
+  step (the game used to read it half written several times per second) and writes a small counter file, so the
+  game parses the partner packet only when a new one arrives. local.json is written without indentation and the
+  outfit list goes in 1 of 5 packets. Logs are written at most every 2 s. Enemies: damage from both players is
+  added up (dd), animation speed is measured, prediction up to 14 m/s (dogs), height follows flying enemies,
+  calmer owner switching, faster return to the partner animation, a real hit on enemies killed by the partner
+  that kept acting (RPG soldiers), and big bosses (20000+ HP, not common enemies) only share health and death.
+
+- v78 (1.0.7): character swap: the support (left) hand now reaches the weapon on two-handed weapons. The
+  left arm is bent with a two-bone IK (and the shoulder moves forward up to 20 degrees when the arm is too
+  short), so the hand sits where Leon's hand is relative to the weapon. Option in F10 to turn it off.
+
+- v77 (1.0.6): character swap: arms and hands now copy Leon's pose directly, so weapons sit in the hand
+  of Ashley, Ada and the others; "Open the arms" slider per character (Krauser starts at 8 degrees);
+  weapon-in-hand X/Y/Z sliders per character; looking through a scope the weapon stays exactly where the
+  game puts it, so the scope is no longer off-center.
+
+- v76 (1.0.5): the co-op door list now clears by itself only when you start a new game (loading a
+  save keeps it, so doors your partner opened stay open). The "Clear list" button in F10 is still there.
+
+- v75 (1.0.4): a weapon you don't have now plays its own exact sound on the partner: the program
+  sends the weapon's sound file name and the other PC loads that file (falls back to a similar
+  weapon of yours if the file doesn't exist in that game). With the character look swap on,
+  aiming with a scope no longer makes the view sink a little every time. Enemies follow the
+  partner's game faster (stronger pull, prediction counts half the ping) and a dead enemy is no
+  longer forced into the fall animation over and over (it spun on the ground). Partner's keys can
+  be received automatically when Leon stands still for 1 s (F10 > Options). The co-op door list
+  clears itself when you load a save or start a new game. The character look swap no longer
+  turns you invisible while the new character loads, and a first failed load can be retried by
+  clicking again (no Reset scripts needed).
+
+- v74 (1.0.3): less delay on the partner's character: the partner packet is read every frame
+  (it was every second frame), smoothing is time based and faster, and the partner's position is
+  predicted from their speed (at most 0.1 s ahead; it can be turned off in F10 > Players). The
+  program now sends each packet within about 1 ms (Windows timer set to 1 ms). Weapons you don't
+  have (including DLC weapons) now make sound and muzzle flash on the partner, using the matching
+  trigger of one of your weapons with the partner's sound event, or your weapon's sound when that
+  event is not loaded in your game. With the character look swap on, Leon's voice is muted and,
+  when that character's voice is loaded in the area, their own grunts play (options in
+  F10 > Players). Thrown grenades now use the thrower's aim arc on the other PC too. The program
+  also removes the leftover 4-8 player scripts (`coop_clone_j*.lua`).
 
 - v73 (1.0.2): with the character look swap on, the lantern (Leon's and Ashley's) stays visible
   and keeps its light. Before, the swap hid it together with Leon's worn accessories, so some
@@ -60,17 +108,15 @@ Requirements: Windows 10 or 11 with .NET Framework 4.x (it comes with Windows; t
    powershell -ExecutionPolicy Bypass -File .\build.ps1
    ```
 
-4. The exe is written to `dist/RE4Coop-v73.exe`.
+4. The exe is written to `dist/RE4Coop-v80.exe`.
 
-Compared with the 1.0 release (`RE4Coop-v71.exe`), the embedded files differ only in
-`coop_troca.lua` and `coop_inimigos.lua` (the v72 and v73 fixes) and `coop_som.lua`, where one code
-comment was edited.
+Compared with the 1.0 release (`RE4Coop-v71.exe`), the embedded files changed as listed in "Changes" above.
 
 `build.ps1` only calls `csc.exe` with the two C# files and embeds the 16 Lua scripts and
 `dinput8.dll` as resources. The same command by hand:
 
 ```
-csc /nologo /optimize+ /out:dist\RE4Coop-v73.exe /r:System.Windows.Forms.dll src\RE4Coop.cs src\Receptor.cs ^
+csc /nologo /optimize+ /out:dist\RE4Coop-v80.exe /r:System.Windows.Forms.dll src\RE4Coop.cs src\Receptor.cs ^
   /resource:third_party\REFramework\dinput8.dll,dinput8.dll /resource:scripts\posicao.lua,posicao.lua ^
   /resource:scripts\coop_clone3.lua,coop_clone3.lua ... (one /resource for each file in scripts\)
 ```

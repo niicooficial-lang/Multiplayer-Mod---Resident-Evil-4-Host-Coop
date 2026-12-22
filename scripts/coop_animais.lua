@@ -1,4 +1,18 @@
 -- RE4 Coop: animais iguais nos dois jogos.
+-- v79: registros (logs) gravados no maximo a cada 2 s, todos juntos, em vez de a cada linha nova (cada gravacao
+-- de arquivo custa ~1 ms no quadro; no meio do tiroteio eram varias por segundo)
+if not coop_log_gravar then
+    local pend, ult = {}, 0
+    function coop_log_gravar(arq, t) pend[arq] = t end
+    re.on_frame(function()
+        if next(pend) == nil then return end
+        local a = os.clock()
+        if a - ult < 2 then return end
+        ult = a
+        for arq, t in pairs(pend) do pcall(json.dump_file, arq, t, -1) end
+        pend = {}
+    end)
+end
 -- Corvo, galinha, morcego, rato e peixe sao "gimmicks" do jogo (chainsaw.GmAnimal), fora da lista de inimigos,
 -- entao o coop_inimigos nao via eles. Aqui: quando um morre no jogo de um, morre tambem no jogo do outro,
 -- com um golpe igual ao de um tiro de verdade (cai e solta o item sorteado dele, como se voce tivesse matado).
@@ -23,7 +37,7 @@ local ultimo_n, ultimo_seq_remoto = nil, -1
 local feitas, enviadas = 0, 0
 local txt = "animais: aguardando"
 local log = {}
-local function L(t) log[#log + 1] = os.date("%H:%M:%S ") .. t; if #log > 80 then table.remove(log, 1) end; pcall(json.dump_file, "coop/animais_log.json", log) end
+local function L(t) log[#log + 1] = os.date("%H:%M:%S ") .. t; if #log > 80 then table.remove(log, 1) end; coop_log_gravar("coop/animais_log.json", log) end
 
 -- rotina "Die" e "Dead" de cada tipo (enum RoutineType de cada classe)
 local ROTINA = {
@@ -310,3 +324,11 @@ end
 coop_extras = coop_extras or {}
 coop_extras.an = coop_lista_animais
 L("script carregado")
+
+-- v80: save carregado (o posicao.lua chama uns 2 s depois): esquece o que era da partida anterior,
+-- como o Reset scripts fazia. Opcoes e escolhas do menu ficam.
+coop_ao_carregar = coop_ao_carregar or {}
+coop_ao_carregar[#coop_ao_carregar + 1] = function()
+    anterior, visto_vivo, aplicado, pendentes, conferir = {}, {}, {}, {}, {}
+    cache, cache_q = {}, -9999
+end
