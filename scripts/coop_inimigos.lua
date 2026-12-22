@@ -75,6 +75,15 @@ pcall(function()
     if c then for k, v in pairs(c) do if cfg[k] ~= nil then cfg[k] = v end end end
 end)
 
+-- v72: bichos que ficam FORA do co-op (cada jogo cuida do seu, sem mandar nem receber nada).
+-- Cobra (Ch8g2z0, KindID 81107): quando um matava e o outro tentava matar, o jogo do outro ficava
+-- tocando o som dela sem parar. Agora a cobra de cada um e so dele.
+local FORA_DO_COOP = { [81107] = true }
+local function fora_do_coop(c)
+    local ok, k = pcall(function() return c:call("get_KindID") end)
+    return ok and k ~= nil and FORA_DO_COOP[k] == true
+end
+
 local function r3(n) return math.floor(n * 1000 + 0.5) / 1000 end
 local function st(id) local s = S[id]; if not s then s = {}; S[id] = s end; return s end
 
@@ -386,6 +395,7 @@ re.on_frame(function()
         local grandes_novo = {}
         for i = 0, n - 1 do
             local c = lista:call("get_Item", i)
+            if c and fora_do_coop(c) then c = nil end -- v72: cobra fica fora do co-op
             local id = c and codigo(c)
             local hp = c and c:call("get_HitPoint")
             local v = hp and hp:call("get_CurrentHitPoint")

@@ -4,7 +4,19 @@ Two-player online co-op for Resident Evil 4 (2023, Steam), made with REFramework
 and a small Windows console program (`RE4Coop.exe`) that installs the scripts and sends the
 game data between the two PCs.
 
-Author: Kovacs. This is the source code of version 1.0 on Nexus Mods (`RE4Coop-v71.exe`).
+Author: Kovacs. This is the source code of `RE4Coop-v73.exe` (version 1.0.2). Version 1.0 on
+Nexus Mods is `RE4Coop-v71.exe`; see "Changes" below for what is different.
+
+## Changes
+
+- v73 (1.0.2): with the character look swap on, the lantern (Leon's and Ashley's) stays visible
+  and keeps its light. Before, the swap hid it together with Leon's worn accessories, so some
+  places stayed dark. Only worn accessories (such as Leon's glasses) are hidden now.
+
+- v72 (1.0.1): in the part where you play as Ashley, she no longer turns invisible. The character
+  look swap (`coop_troca.lua`) now only acts on Leon; before, it hid Ashley's own body pieces
+  because they use the same meshes as the "Ashley" look. Snakes are no longer synced between the
+  two games (`coop_inimigos.lua`), because killing one in both games left its sound looping.
 
 ## What it does
 
@@ -48,16 +60,17 @@ Requirements: Windows 10 or 11 with .NET Framework 4.x (it comes with Windows; t
    powershell -ExecutionPolicy Bypass -File .\build.ps1
    ```
 
-4. The exe is written to `dist/RE4Coop-v71.exe`.
+4. The exe is written to `dist/RE4Coop-v73.exe`.
 
-Built this way, the exe has the same code and the same embedded files as the 1.0 release, except
-`coop_som.lua`, where one code comment was edited.
+Compared with the 1.0 release (`RE4Coop-v71.exe`), the embedded files differ only in
+`coop_troca.lua` and `coop_inimigos.lua` (the v72 and v73 fixes) and `coop_som.lua`, where one code
+comment was edited.
 
 `build.ps1` only calls `csc.exe` with the two C# files and embeds the 16 Lua scripts and
 `dinput8.dll` as resources. The same command by hand:
 
 ```
-csc /nologo /optimize+ /out:dist\RE4Coop-v71.exe /r:System.Windows.Forms.dll src\RE4Coop.cs src\Receptor.cs ^
+csc /nologo /optimize+ /out:dist\RE4Coop-v73.exe /r:System.Windows.Forms.dll src\RE4Coop.cs src\Receptor.cs ^
   /resource:third_party\REFramework\dinput8.dll,dinput8.dll /resource:scripts\posicao.lua,posicao.lua ^
   /resource:scripts\coop_clone3.lua,coop_clone3.lua ... (one /resource for each file in scripts\)
 ```

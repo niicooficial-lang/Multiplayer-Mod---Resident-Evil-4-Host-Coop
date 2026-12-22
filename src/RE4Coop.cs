@@ -31,7 +31,7 @@ class RE4Coop
     static void Main(string[] args)
     {
         Console.Title = "RE4 Coop";
-        Console.WriteLine("=== RE4 Coop (v71: idioma do menu / menu language) ===\n");
+        Console.WriteLine("=== RE4 Coop (v73: Ashley visivel, lanterna, cobra fora do co-op / Ashley visible, lantern, snake not synced) ===\n");
         try
         {
             string jogo = AcharJogo();

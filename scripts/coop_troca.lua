@@ -108,7 +108,11 @@ local function esconder_leon(tr)
     cada_filho(tr, function(go)
         if go:call("get_DrawSelf") then
             local p = caminho_malha(go)
-            if p and (p:find("/Character/ch/cha0/", 1, true) or e_acessorio(p)) then
+            -- v73: so esconde acessorio VESTIDO (oculos etc., preso com as mesmas juntas do corpo).
+            -- Acessorio segurado numa junta (lanterna ac0000 na mao esquerda, lanterna da Ashley ac03xx) fica:
+            -- antes a lanterna sumia com os outros personagens e a luz dela apagava junto (partes escuras).
+            if p and (p:find("/Character/ch/cha0/", 1, true)
+                or (e_acessorio(p) and go:call("get_Transform"):call("get_SameJointsConstraint"))) then
                 go:call("set_DrawSelf", false)
                 escondidas[go:get_address()] = go:call("get_Name") or ""
                 if salvar_estado then salvar_estado() end
@@ -142,6 +146,41 @@ local function garantir_leon_visivel(tr, ce)
     if visiveis == 0 and #escondidas_agora > 0 then
         for _, go in ipairs(escondidas_agora) do go:call("set_DrawSelf", true) end
         L("Leon estava invisivel: mostrei " .. #escondidas_agora .. " pecas")
+    end
+end
+
+-- v72: a troca so vale quando voce esta com o Leon. Na parte em que se controla a Ashley, o corpo do jogador e
+-- outro (ch0a1z0, KindID 110000) e as pecas de verdade dela usam a mesma malha cha100 da troca: o limpar_extras
+-- achava que eram sobra da troca e escondia todas (Ashley invisivel, so a lanterna e a sombra).
+local LEON_KIND = 100000
+local NOME_DO_JOGADOR = { [110000] = "Ashley" }
+local jogador_leon, jogador_nome = true, nil
+local devolvidas_log = nil
+-- corpo que nao e o Leon: mostra de novo as pecas de verdade que versoes antigas esconderam (filhos diretos com
+-- as mesmas juntas do corpo) e esconde o que sobrou da troca montada em cima dele (corpo solto, sem as mesmas juntas)
+local function devolver_pecas_do_jogo(tr)
+    local mostradas, tiradas = 0, 0
+    cada_filho(tr, function(go)
+        local p = caminho_malha(go)
+        if not (p and e_de_troca(p)) then return end
+        local t = go:call("get_Transform")
+        if t:call("get_SameJointsConstraint") then
+            if go:call("get_Name") == "coop_apagado" and not go:call("get_DrawSelf") then
+                go:call("set_DrawSelf", true)
+                cada_filho(t, function(f) f:call("set_DrawSelf", true) end)
+                pcall(function() go:call("set_Name", nome_peca(p:match("_(%d%d)%.mesh$") or "00")) end)
+                mostradas = mostradas + 1
+            end
+        elseif go:call("get_DrawSelf") then
+            go:call("set_DrawSelf", false)
+            pcall(function() go:call("set_Name", "coop_apagado") end)
+            cada_filho(t, function(f) f:call("set_DrawSelf", false) end)
+            tiradas = tiradas + 1
+        end
+    end)
+    if mostradas + tiradas > 0 then
+        devolvidas_log = mostradas .. " pecas do personagem mostradas de novo, " .. tiradas .. " sobras da troca tiradas"
+        L(devolvidas_log)
     end
 end
 
@@ -655,7 +694,10 @@ function coop_troca_atual() return POR_ID[escolhido].nome end
 
 -- o parceiro recebe o nome do personagem para a placa
 coop_extras = coop_extras or {}
-coop_extras.pc = function() return POR_ID[escolhido].nome end
+coop_extras.pc = function()
+    if not jogador_leon and jogador_nome then return jogador_nome end -- v72: na parte da Ashley a placa diz Ashley
+    return POR_ID[escolhido].nome
+end
 
 re.on_frame(function()
     frame = frame + 1
@@ -674,6 +716,20 @@ re.on_frame(function()
         local pasta = corpo:call("get_Folder")
         local tr = corpo:call("get_Transform")
         local ce, pe = corpo:get_address(), pasta and pasta:get_address()
+        -- v72: outro personagem do jogo (parte da Ashley): a troca fica parada e nao mexe nas pecas dele
+        local kind = nil
+        pcall(function() kind = ctx:call("get_KindID") end)
+        jogador_leon = (kind == nil or kind == LEON_KIND)
+        jogador_nome = NOME_DO_JOGADOR[kind]
+        if not jogador_leon then
+            if ce ~= corpo_end or pe ~= pasta_end then
+                criadas, montado_para, corpo_novo, ref_go, escala = {}, nil, nil, nil, nil
+                corpo_end, pasta_end = ce, pe
+            end
+            coop_extras.jp, coop_extras.jr = nil, nil
+            devolver_pecas_do_jogo(tr)
+            return
+        end
         if pendente then
             limpar_extras(tr)
             restaurar_pendente(tr)
@@ -717,6 +773,10 @@ local function TR(pt, en) if coop_idioma == "en" then return en end return pt en
 function coop_troca_menu()
     imgui.text_colored(TR("SEU PERSONAGEM", "YOUR CHARACTER"), CINZA)
     imgui.text_colored(TR("Agora: ", "Current: ") .. POR_ID[escolhido].nome, VERDE)
+    if not jogador_leon then
+        imgui.text_colored(TR("Voce nao esta com o Leon agora: a troca fica parada e volta sozinha quando o Leon voltar.",
+            "You are not playing as Leon right now: the swap is paused and comes back with Leon."), CINZA)
+    end
     for i, p in ipairs(PERS) do
         if i > 1 and (i - 1) % 4 ~= 0 then imgui.same_line() end
         local rotulo = p.nome .. (falhou[p.id] and " (x)" or "") .. "##troca"
@@ -736,6 +796,7 @@ re.on_script_reset(function()
         local cm = sdk.get_managed_singleton("chainsaw.CharacterManager")
         local corpo = cm:call("getPlayerContextRef"):call("get_BodyGameObject")
         if not corpo or corpo:get_address() ~= corpo_end then return end
+        if not jogador_leon then return end -- v72: corpo da Ashley: nada da troca para desfazer
         local tr = corpo:call("get_Transform")
         criadas = {}
         limpar_extras(tr)
