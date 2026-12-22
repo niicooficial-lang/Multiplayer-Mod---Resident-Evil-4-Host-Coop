@@ -5,7 +5,7 @@ and a small Windows console program (`RE4Coop.exe`) that installs the scripts an
 game data between the two PCs.
 
 Author: Kovacs. This is the source code of `RE4Coop-v73.exe` (version 1.0.2). Version 1.0 on
-Nexus Mods is `RE4Coop-v71.exe`; see "Changes" below for what is different.
+Nexus Mods is `RE4Coop-v73.exe`; see "Changes" below for what is different.
 
 ## Changes
 
