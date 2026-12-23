@@ -489,7 +489,14 @@ local function ajustar_itens(tr_leon)
     end)
     cada_filho(tr_leon, function(go)
         local a = go:get_address()
-        if minhas[a] or not go:call("get_DrawSelf") then return end
+        if minhas[a] then return end
+        if not go:call("get_DrawSelf") then
+            -- correcao auditoria (M9): item oculto com base guardada continua "visto": sem isso o prune
+            -- la embaixo apagava a base, e ao reaparecer a posicao JA deslocada virava base nova e o
+            -- deslocamento era somado de novo (a arma andava a cada holster/troca de personagem)
+            if itens_base[a] then vistos[a] = true end
+            return
+        end
         local t = go:call("get_Transform")
         if t:call("get_SameJointsConstraint") then return end
         local pj = t:call("get_ParentJoint")

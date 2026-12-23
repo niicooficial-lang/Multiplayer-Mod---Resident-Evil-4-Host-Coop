@@ -232,7 +232,10 @@ local function golpear(s, c, hp)
     golpes_log[#golpes_log + 1] = string.format("%s %s golpe: %s  vida depois=%s", os.date("%H:%M:%S"), tostring(s.tipo_chefe),
         ok and "ok" or tostring(motivo), tostring(hp:call("get_CurrentHitPoint")))
     if #golpes_log > 50 then table.remove(golpes_log, 1) end
-    pcall(function() json.dump_file("coop/golpes_log.json", golpes_log) end)
+    -- correcao auditoria: gravado junto com os logs dos outros scripts (no maximo a cada 2 s, v79);
+    -- antes gravava 1 arquivo por golpe, varios por segundo em luta de chefe
+    if coop_log_gravar then coop_log_gravar("coop/golpes_log.json", golpes_log)
+    else pcall(function() json.dump_file("coop/golpes_log.json", golpes_log) end) end
     return ok
 end
 -- morte do parceiro: inimigo grande leva o golpe (ate 3 vezes, a cada 3 s, ate o jogo processar a morte);
@@ -278,12 +281,30 @@ end
 
 -- animacao (camada 0 do componente de animacao do corpo); pega de novo se o corpo recarregar
 local T_MOT = sdk.typeof("via.motion.Motion")
+-- correcao auditoria: devolve a referencia do REFramework (add_ref sem release vazava refs de
+-- corpos velhos em sessao longa). Se este build nao expuser release, avisa uma vez e segue sem.
+local solto_avisado = false
+local cena_end = nil   -- endereco da cena atual (troca de cena limpa caches por endereco)
+local function soltar(o)
+    if not o then return end
+    local ok, e = pcall(function() o:release() end)
+    if not ok and not solto_avisado then
+        solto_avisado = true
+        log.info("[coop_inimigos] release() indisponivel neste build: " .. tostring(e))
+    end
+end
 local function camada(s, c)
     local go = c:call("get_BodyGameObject")
     local addr = go and go:get_address()
     if not addr then return nil end
     if s.lay_addr ~= addr then
-        s.lay_addr, s.lay = addr, false
+        -- correcao auditoria: corpo novo: devolve as refs antigas e zera s.mot (ficava apontando
+        -- para o corpo anterior); falha no carregamento NAO trava mais: tenta de novo em 30 quadros
+        soltar(s.lay); soltar(s.mot)
+        s.lay_addr, s.lay, s.mot, s.lay_tenta = addr, false, nil, nil
+    end
+    if s.lay == false and (s.lay_tenta == nil or frame - s.lay_tenta >= 30) then
+        s.lay_tenta = frame
         pcall(function()
             local mot = go:call("getComponent(System.Type)", T_MOT)
             local lay = mot and mot:call("getLayer", 0)
@@ -666,6 +687,26 @@ re.on_frame(function()
             tipos_mudou = false
             pcall(function() json.dump_file("coop/tipos.json", tipos_vistos) end)
         end
+        -- correcao auditoria: troca de cena (endereco da cena mudou): enderecos de GO sao reutilizados,
+        -- entao modelos de dano e caches guardados por endereco viravam referencias/valores de outra
+        -- cena; libera as refs de animacao dos inimigos e comeca do zero nesses caches
+        if frame % 60 == 0 then
+            pcall(function()
+                local sm = sdk.get_native_singleton("via.SceneManager")
+                local sc = sm and sdk.call_native_func(sm, sdk.find_type_definition("via.SceneManager"), "get_CurrentScene()")
+                local e = sc and sc:get_address() or nil
+                if e and cena_end and e ~= cena_end then
+                    for _, m in pairs(modelo_por_go) do soltar(m) end
+                    modelo_por_go, modelo_geral = {}, nil
+                    kind_cache, cod_cache = {}, {}
+                    for _, st in pairs(S) do
+                        soltar(st.lay); soltar(st.mot)
+                        st.lay_addr, st.lay, st.mot, st.lay_tenta = nil, nil, nil, nil
+                    end
+                end
+                cena_end = e or cena_end
+            end)
+        end
         -- reserva: morreu mas continua de pe depois de 1,5 s: tira do jogo para ninguem ver ele andando
         for id, s in pairs(S) do
             if s.morto_remoto and not s.resolvido and not s.chefe and frame - s.morto_remoto > 90 then
@@ -897,6 +938,11 @@ end)
 -- esquece todos os inimigos e comeca do zero, como o Reset scripts fazia. As quedas aprendidas e as opcoes ficam.
 coop_ao_carregar = coop_ao_carregar or {}
 coop_ao_carregar[#coop_ao_carregar + 1] = function()
+    -- correcao auditoria: libera as refs guardadas (add_ref sem release vazava) e limpa modelo_geral
+    -- tambem (antes so modelo_por_go era zerado: o modelo_geral ficava apontando para objeto da sessao antiga)
+    for _, st in pairs(S) do soltar(st.lay); soltar(st.mot) end
+    for _, m in pairs(modelo_por_go) do soltar(m) end
+    modelo_geral = nil
     S, G, G2, por_id, todos_ctx, repetidos, mortos_por_lugar = {}, {}, {}, {}, {}, {}, {}
     cod_cache, kind_cache, modelo_por_go, lista_envio = {}, {}, {}, {}
     seq_processado, ultimo_t = -1, nil

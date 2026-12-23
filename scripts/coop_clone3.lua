@@ -7,6 +7,8 @@ local assinatura, frame, ultimo_monte = nil, 0, -1000
 local cache_res = {}
 -- v74: previsao do movimento (velocidade do parceiro) e relogios da suavizacao por tempo
 local seq_clone, alvo_t, alvo_chegou, vel, ping_ms, relogio_clone, relogio_pose = nil, nil, nil, nil, 0, nil, nil
+-- correcao auditoria: pecas invalidas do pacote sao puladas; contador para o aviso (1 a cada 5 s no maximo)
+local invalidas, invalidas_em = 0, -10000
 
 local function L(m) log.info("[coop_clone] " .. m) end
 local function tenta(o, n, ...) local a = {...}; local ok, r = pcall(function() return o:call(n, table.unpack(a)) end); if not ok then L(n .. " falhou: " .. tostring(r)) return nil end; return r end
@@ -21,10 +23,48 @@ local function nlerp(q, x, y, z, w, t)
     return q
 end
 
+-- correcao auditoria: true quando a tabela ja tem max entradas (limite dos caches que o parceiro enche)
+local function cheia(t, max)
+    local n = 0
+    for _ in pairs(t) do n = n + 1; if n >= max then return true end end
+    return false
+end
+
+-- correcao auditoria: caminho de arquivo vindo do parceiro: so caminho relativo do jogo,
+-- sem "..", sem barra dupla, sem barra invertida, sem caractere de controle e no maximo 520 caracteres
+local function caminho_ok(s)
+    if type(s) ~= "string" or #s == 0 or #s > 520 then return false end
+    if s:find("[%c\\]") or s:find("//") or s:find("%.%.") then return false end
+    if s:sub(1, 1) == "/" or s:match("^[A-Za-z]:") then return false end
+    return true
+end
+
+-- correcao auditoria: peca do pacote do parceiro: so entra com nome e caminho validos.
+-- O nome leva "/" nas pecas dentro da arma (posicao.lua monta "wp4000/mira"), por isso nao e so %w;
+-- fica solto (qualquer caractere sem controle, ate 128) porque so vira nome de objeto e chave de tabela.
+local function peca_ok(p)
+    if type(p) ~= "table" then return false end
+    if type(p.n) ~= "string" or #p.n == 0 or #p.n > 128 or p.n:find("[%c]") then return false end
+    if not caminho_ok(p.m) then return false end
+    if p.mt ~= nil and not caminho_ok(p.mt) then return false end
+    -- posicao e rotacao: so numeros (viram campo de Vector3f no posicionar; valor torto derrubava o quadro)
+    if p.lp ~= nil then
+        if type(p.lp) ~= "table" then return false end
+        for i = 1, 3 do if type(p.lp[i]) ~= "number" then return false end end
+    end
+    if p.lr ~= nil then
+        if type(p.lr) ~= "table" then return false end
+        for i = 1, 4 do if type(p.lr[i]) ~= "number" then return false end end
+    end
+    return true
+end
+
 -- carrega um arquivo do jogo (mesh ou material) pelo caminho
 local function recurso(caminho, tipo)
     if not caminho then return nil end
     if cache_res[caminho] then return cache_res[caminho] end
+    -- correcao auditoria: no maximo 256 arquivos em cache (o caminho vem do parceiro; nao deixa crescer sem fim)
+    if cheia(cache_res, 256) then return nil end
     local ok, h = pcall(function()
         local r = sdk.create_resource(tipo, caminho)
         if not r then return nil end
@@ -47,12 +87,16 @@ end
 
 -- v57: peca do parceiro que nao carrega no seu jogo fica marcada aqui; no lugar dela entra a sua peca do mesmo tipo
 local falhou = {}
+-- correcao auditoria: falhou limitado a 256 chaves (chave = nome+arquivo do parceiro); cheia as antigas continuam valendo
+local function marca_falhou(chv)
+    if not falhou[chv] and not cheia(falhou, 256) then falhou[chv] = true end
+end
 local function por_mesh(go, p)
     local m = tenta(go, "createComponent(System.Type)", sdk.typeof("via.render.Mesh"))
     if not m then return false end
     m = m:add_ref(); m:call(".ctor()")
     local h = recurso(p.m, "via.render.MeshResource")
-    if not h then falhou[p.n .. "|" .. p.m] = true; pcall(function() go:call("set_DrawSelf", false) end); return false end
+    if not h then marca_falhou(p.n .. "|" .. p.m); pcall(function() go:call("set_DrawSelf", false) end); return false end
     tenta(m, "setMesh", h)
     local mt = recurso(p.mt or p.m:gsub("%.mesh$", ".mdf2"), "via.render.MeshMaterialResource")
     if mt then tenta(m, "set_Material", mt) end
@@ -264,7 +308,7 @@ local function conferir_carregou(c)
         return c.mesh and ((c.mesh:call("get_MaterialNum") or 0) > 0 or c.mesh:call("get_MaterialReady") == true)
     end)
     if not (ok and mm) and c.n and c.m then
-        falhou[c.n .. "|" .. c.m] = true
+        marca_falhou(c.n .. "|" .. c.m)
         pcall(function() c.go:call("set_DrawSelf", false) end)
         L("peca nao apareceu, usando a sua no lugar: " .. c.n)
     end
@@ -284,7 +328,8 @@ local function sincronizar(v)
         if p ~= base and not falhou[p.n .. "|" .. p.m] then
             local chave = p.n .. "|" .. p.m
             local c = criadas[chave]
-            if not c then
+            -- correcao auditoria: no maximo 256 pecas montadas (lista do parceiro nao cria objeto sem fim)
+            if not c and not cheia(criadas, 256) then
                 local go = criar("coop_parceiro_" .. p.n)
                 local mesh = go and por_mesh(go, p)
                 if mesh then
@@ -381,8 +426,18 @@ re.on_frame(function()
                 if type(r.v) == "table" and #r.v > 0 then
                     local v = {}
                     -- correcao auditoria: no maximo 64 pecas por pacote (uma lista torta nao monta 10 mil objetos)
-                    for i = 1, math.min(#r.v, 64) do v[i] = r.v[i] end
+                    for i = 1, math.min(#r.v, 64) do
+                        local p = r.v[i]
+                        -- correcao auditoria: cada peca vem do parceiro; entrada torta e pulada, a lista boa continua
+                        if peca_ok(p) then v[#v + 1] = p else invalidas = invalidas + 1 end
+                    end
                     visual_remoto = v
+                    -- correcao auditoria: aviso das pecas invalidas no maximo 1 vez a cada 5 s
+                    if invalidas > 0 and os.clock() - invalidas_em > 5 then
+                        invalidas_em = os.clock()
+                        L("pecas invalidas puladas: " .. invalidas)
+                        invalidas = 0
+                    end
                 end
                 if type(r.t) == "number" and r.t ~= ultimo_t_clone then ultimo_t_clone, visto_clone = r.t, os.clock() end
             end
@@ -589,4 +644,7 @@ coop_ao_carregar = coop_ao_carregar or {}
 coop_ao_carregar[#coop_ao_carregar + 1] = function()
     suave, vel, alvo, alvo_t, alvo_chegou, seq_clone = nil, nil, nil, nil, nil, nil
     estado, ultimo_quadro_pose, falhou = {}, -1, {}
+    -- correcao auditoria: as pecas montadas e o cache de arquivos do parceiro tambem zeram no save carregado
+    for _, c in pairs(criadas) do apagar(c.go) end
+    criadas, cache_res = {}, {}
 end

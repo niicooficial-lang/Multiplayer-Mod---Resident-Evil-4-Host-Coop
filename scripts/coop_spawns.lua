@@ -1,6 +1,10 @@
 -- Passo 8 (teste): quando um inimigo aparece no jogo do parceiro e nao no seu,
 -- procura o "nascedouro" (spawner) desse inimigo aqui e manda ele nascer tambem.
 local frame, txt, pedidos = 0, "spawns: aguardando", {}
+-- correcao auditoria: troca de cena detectada do mesmo jeito que o coop_flags.lua: pulo de lugar
+-- (mais de 5 m em um quadro) = porta/teleporte/cena nova. Os ids de spawner repetem entre cenas,
+-- entao o "so uma vez" do pedidos so vale para a cena atual.
+local ultima_pos, cena_nova = nil, false
 local function L(m) log.info("[coop_spawns] " .. m) end
 
 local function id_do_param(p)
@@ -107,11 +111,29 @@ local function tentar(faltando)
     return achou
 end
 
+-- correcao auditoria: mesmo sinal de troca de cena do coop_flags.lua (pulo de lugar > 5 m em um quadro)
+re.on_frame(function()
+    local ok = pcall(function()
+        local cm = sdk.get_managed_singleton("chainsaw.CharacterManager")
+        local ctx = cm and cm:call("getPlayerContextRef")
+        local p = ctx and ctx:call("get_Position")
+        -- diferente do coop_flags, a posicao fica guardada quando o Leon some: no carregamento da
+        -- cena ele some e volta longe, e e essa comparacao com a posicao de antes que detecta a cena nova
+        if not p then return end
+        if ultima_pos and ((p.x - ultima_pos.x) ^ 2 + (p.z - ultima_pos.z) ^ 2) > 25 then cena_nova = true end
+        ultima_pos = { x = p.x, y = p.y, z = p.z }
+    end)
+    if not ok then ultima_pos = nil end
+end)
+
 re.on_frame(function()
     frame = frame + 1
     -- v53: desencontrado das outras tarefas periodicas e usando o pacote ja lido pelo posicao.lua
     if (frame + 45) % 90 ~= 0 then if not coop_hud_limpo then draw.text(txt, 20, 120, 0xFFAAAAFF) end; return end
     local ok, e = pcall(function()
+        -- correcao auditoria: cena nova detectada (pulo): zera o "so uma vez", senao os ids de spawner
+        -- repetidos entre cenas bloqueavam os spawns do parceiro pelo resto da sessao
+        if cena_nova then cena_nova = false; pedidos = {}; L("cena nova: pedidos zerados") end
         local r = coop_ler_remoto and coop_ler_remoto() or json.load_file("coop/remote.json")
         if not r or type(r.e) ~= "table" then return end
         local cm = sdk.get_managed_singleton("chainsaw.CharacterManager")

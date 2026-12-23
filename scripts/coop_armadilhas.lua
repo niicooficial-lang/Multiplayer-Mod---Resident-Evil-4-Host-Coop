@@ -26,12 +26,13 @@ local seq = os.time() * 10
 local saida = {}            -- eventos seus { n, id, k, t }
 local anterior = {}         -- id -> estado visto ("aberta"/"fechada" ou rotina da bomba)
 local aplicado = {}         -- id -> os.clock() de quando aplicamos um evento do parceiro (nao reenviar)
-local pendentes = {}        -- id -> tipo: eventos do parceiro ainda nao aplicados
+local pendentes = {}        -- id -> { tipo, hora }: eventos do parceiro ainda nao aplicados
 local cache, cache_q = {}, -9999
 local conferir = {}         -- ursos fechados pelo co-op: se a rotina nao fechar em 1,5 s, fecha direto
 local SND_FECHAR = 2479294944 -- GmLegHoldTrap.SND_DF_TRAP_CLOSE
 local ultimo_n, ultimo_seq_remoto = nil, -1
 local feitas, enviadas = 0, 0
+local ids_recusados, pend_recusados = 0, 0 -- correcao auditoria: recusas do pacote do parceiro (id invalido / pendentes cheios)
 local txt = "armadilhas: aguardando"
 local log = {}
 local function L(t) log[#log + 1] = os.date("%H:%M:%S ") .. t; if #log > 80 then table.remove(log, 1) end; coop_log_gravar("coop/armadilhas_log.json", log) end
@@ -132,9 +133,27 @@ end
 function coop_armadilhas_aplicar(id, k) return aplicar(id, k, true) end -- para teste
 
 local function receber(id, k)
+    -- correcao auditoria: id do parceiro so passa se for string de ate 128 chars: o marcar_registro
+    -- grava GmFlag que fica no save, e o pendentes guarda o id enquanto a sessao durar
+    if type(id) ~= "string" or #id > 128 then
+        ids_recusados = ids_recusados + 1
+        L("parceiro: id invalido recusado (tipo " .. type(id) .. ")")
+        return
+    end
     local ok, r = pcall(aplicar, id, k, true)
-    if ok and r then feitas = feitas + 1; L("parceiro: " .. id .. " " .. k .. " -> " .. r)
-    else pendentes[id] = k; L("parceiro: " .. id .. " " .. k .. " -> pendente " .. (ok and "" or tostring(r))) end
+    if ok and r then feitas = feitas + 1; L("parceiro: " .. id .. " " .. k .. " -> " .. r); return end
+    if pendentes[id] == nil then
+        -- correcao auditoria: no maximo 64 pendentes distintos (pacote forjado nao enche a memoria)
+        local n = 0
+        for _ in pairs(pendentes) do n = n + 1 end
+        if n >= 64 then
+            pend_recusados = pend_recusados + 1
+            L("parceiro: pendentes cheios, descartei " .. id)
+            return
+        end
+    end
+    pendentes[id] = { k, os.clock() }
+    L("parceiro: " .. id .. " " .. k .. " -> pendente " .. (ok and "" or tostring(r)))
 end
 
 local function olhar()
@@ -181,22 +200,29 @@ re.on_frame(function()
             if type(lista) == "table" and #lista > 0 then
                 local maior = (type(lista[#lista]) == "table" and lista[#lista][1]) or 0
                 if not ultimo_n or maior < ultimo_n then ultimo_n = 0 end
+                local atendidas = 0
                 for _, ev in ipairs(lista) do
                     if type(ev) == "table" and type(ev[1]) == "number" and ev[1] > ultimo_n and type(ev[2]) == "string" then
+                        -- correcao auditoria: no maximo 8 eventos novos por quadro; so avanca a marca do que
+                        -- foi atendido, e o que sobra o parceiro reenvia na janela de 2 s
+                        if atendidas >= 8 then break end
                         ultimo_n = ev[1]
                         receber(ev[2], tostring(ev[3]))
+                        atendidas = atendidas + 1
                     end
                 end
             end
         end
         -- pendentes: tenta de novo a cada 2 s (armadilha pode ter carregado)
         if quadro % 120 == 5 then
-            for id, k in pairs(pendentes) do
-                local ok2, r = pcall(aplicar, id, k, false)
-                if ok2 and r then pendentes[id] = nil; feitas = feitas + 1; L("pendente " .. id .. " " .. k .. " -> " .. r) end
+            for id, pe in pairs(pendentes) do
+                local ok2, r = pcall(aplicar, id, pe[1], false)
+                if ok2 and r then pendentes[id] = nil; feitas = feitas + 1; L("pendente " .. id .. " " .. pe[1] .. " -> " .. r)
+                elseif os.clock() - pe[2] > 900 then pendentes[id] = nil end -- correcao auditoria: desiste depois de 15 min (padrao do coop_animais)
             end
         end
         txt = string.format("armadilhas: %d enviadas, %d do parceiro aplicadas", enviadas, feitas)
+        if ids_recusados + pend_recusados > 0 then txt = txt .. string.format(" (%d recusados)", ids_recusados + pend_recusados) end
     end)
     if not ok then txt = "armadilhas erro: " .. tostring(e) end
 end)

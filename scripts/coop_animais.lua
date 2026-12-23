@@ -35,6 +35,7 @@ local conferir = {}         -- mortes aplicadas: se em 1 s o animal ainda nao co
 local cache, cache_q = {}, -9999
 local ultimo_n, ultimo_seq_remoto = nil, -1
 local feitas, enviadas = 0, 0
+local ids_recusados, pend_recusados = 0, 0 -- correcao auditoria: recusas do pacote do parceiro (id invalido / pendentes cheios)
 local txt = "animais: aguardando"
 local log = {}
 local function L(t) log[#log + 1] = os.date("%H:%M:%S ") .. t; if #log > 80 then table.remove(log, 1) end; coop_log_gravar("coop/animais_log.json", log) end
@@ -187,9 +188,16 @@ end
 -- golpe igual a um tiro: o bicho morre pelo proprio jogo (queda, som, item sorteado)
 local function golpear(a)
     if not modelo then return false end
+    -- correcao auditoria: o DamageInfo guardado pode apontar para objeto de cena descarregada;
+    -- se a copia falhar, zera o modelo (recaptura no proximo tiro de verdade) e o bicho vai
+    -- pelo caminho de reserva (sumir), sem abortar quem chamou
+    local ok, info = pcall(function()
+        local i = sdk.create_instance("chainsaw.HitController.DamageInfo"):add_ref()
+        i:call("copy(chainsaw.HitController.DamageInfo)", modelo)
+        return i
+    end)
+    if not ok then modelo, modelo_de = nil, nil; return false end
     return pcall(function()
-        local info = sdk.create_instance("chainsaw.HitController.DamageInfo"):add_ref()
-        info:call("copy(chainsaw.HitController.DamageInfo)", modelo)
         pcall(function() info:call("set_Damage", math.max(info:call("get_Damage") or 0, 999)) end)
         pcall(function() info:call("set_IsKill", true) end)
         pcall(function() info:set_field("<DamageGameObject>k__BackingField", a.o:call("get_GameObject")) end)
@@ -226,9 +234,27 @@ end
 function coop_animais_aplicar(id, x, z) return aplicar(id, x, z) end -- para teste
 
 local function receber(id, x, z)
+    -- correcao auditoria: id do parceiro so passa se for string de ate 128 chars: o marcar_registro
+    -- grava GmFlag que fica no save, e o pendentes guarda o id ate achar o animal (desiste aos 15 min)
+    if type(id) ~= "string" or #id > 128 then
+        ids_recusados = ids_recusados + 1
+        L("parceiro: id invalido recusado (tipo " .. type(id) .. ")")
+        return
+    end
     local ok, r = pcall(aplicar, id, x, z)
-    if ok and r then feitas = feitas + 1; L("parceiro: " .. id .. " -> " .. r)
-    else pendentes[id] = { x, z, os.clock() }; L("parceiro: " .. id .. " -> pendente " .. (ok and "" or tostring(r))) end
+    if ok and r then feitas = feitas + 1; L("parceiro: " .. id .. " -> " .. r); return end
+    if pendentes[id] == nil then
+        -- correcao auditoria: no maximo 64 pendentes distintos (pacote forjado nao enche a memoria)
+        local n = 0
+        for _ in pairs(pendentes) do n = n + 1 end
+        if n >= 64 then
+            pend_recusados = pend_recusados + 1
+            L("parceiro: pendentes cheios, descartei " .. id)
+            return
+        end
+    end
+    pendentes[id] = { x, z, os.clock() }
+    L("parceiro: " .. id .. " -> pendente " .. (ok and "" or tostring(r)))
 end
 
 local function olhar()
@@ -276,10 +302,15 @@ re.on_frame(function()
             if type(lista) == "table" and #lista > 0 then
                 local maior = (type(lista[#lista]) == "table" and lista[#lista][1]) or 0
                 if not ultimo_n or maior < ultimo_n then ultimo_n = 0 end
+                local atendidas = 0
                 for _, ev in ipairs(lista) do
                     if type(ev) == "table" and type(ev[1]) == "number" and ev[1] > ultimo_n and type(ev[2]) == "string" then
+                        -- correcao auditoria: no maximo 8 eventos novos por quadro; so avanca a marca do que
+                        -- foi atendido, e o que sobra o parceiro reenvia na janela de 2 s
+                        if atendidas >= 8 then break end
                         ultimo_n = ev[1]
                         receber(ev[2], tonumber(ev[3]), tonumber(ev[4]))
+                        atendidas = atendidas + 1
                     end
                 end
             end
@@ -293,6 +324,7 @@ re.on_frame(function()
             end
         end
         txt = string.format("animais: %d mortes enviadas, %d do parceiro aplicadas", enviadas, feitas)
+        if ids_recusados + pend_recusados > 0 then txt = txt .. string.format(" (%d recusados)", ids_recusados + pend_recusados) end
     end)
     if not ok then txt = "animais erro: " .. tostring(e) end
 end)
@@ -331,4 +363,7 @@ coop_ao_carregar = coop_ao_carregar or {}
 coop_ao_carregar[#coop_ao_carregar + 1] = function()
     anterior, visto_vivo, aplicado, pendentes, conferir = {}, {}, {}, {}, {}
     cache, cache_q = {}, -9999
+    -- correcao auditoria: o DamageInfo guardado sobrevivia ao reset e podia apontar para objeto
+    -- de cena ja descarregada; zera para recapturar no proximo tiro de verdade
+    modelo, modelo_de = nil, nil
 end
