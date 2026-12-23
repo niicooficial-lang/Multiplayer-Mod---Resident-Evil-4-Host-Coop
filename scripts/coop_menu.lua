@@ -7,6 +7,9 @@ local aberto = false
 local antes = false
 local ip_digitado = ""
 local st, pj = nil, nil
+-- correcao auditoria (M3): t do status.json e hora em que ele parou de mudar (stale = exe morto)
+local st_t_anterior, st_parado_desde = nil, nil
+local menu_aviso, menu_aviso_ate = nil, 0 -- motivo mostrado quando o clique num botao e ignorado
 local quadro = 0
 local aba = "inicio"
 coop_idioma = nil
@@ -68,8 +71,27 @@ local function cartao(id, t1, t2, largura)
     return ok and r
 end
 
+-- correcao auditoria (M3): o exe reescreve status.json com um t sempre maior; mesmo t por mais de 3 s
+-- significa que o programa parou (morreu ou pausou) e o menu nao pode mais dizer "conectado".
+-- Com exe antigo (sem o campo t) st_parado_desde nunca enche: a deteccao fica desligada, como antes
+local function status_parado()
+    return st_parado_desde ~= nil and os.clock() - st_parado_desde > 3
+end
+
+-- botao que so funciona com o exe vivo (Hospedar, Entrar, Copiar): com o programa parado o arquivo
+-- que o botao grava (conexao.json / copiar.json) nao sera lido, entao o clique so explica o motivo
+local function exe_vivo()
+    if not status_parado() then return true end
+    menu_aviso = TR("Clique ignorado: o RE4Coop parou de responder.", "Click ignored: RE4Coop stopped responding.")
+    menu_aviso_ate = os.clock() + 4
+    return false
+end
+
 local function status_txt()
     if not st then return TR("RE4Coop.exe fechado - abra e deixe aberto", "RE4Coop.exe is closed - open it and keep it running"), AMARELO end
+    if status_parado() then
+        return TR("RE4Coop parado? Abra o programa de novo.", "RE4Coop stopped? Relaunch the program."), VERMELHO
+    end
     local modo = st.modo or "parado"
     local p = pj and tonumber(pj.ping) or -1
     local conectado = p >= 0
@@ -92,7 +114,7 @@ local function lista_ips()
         imgui.same_line()
         imgui.text_colored(radmin and TR("(Radmin, use esse)", "(Radmin, use this one)") or TR("(rede de casa)", "(home network)"), radmin and VERDE or CINZA)
         imgui.same_line()
-        if imgui.button(TR("Copiar", "Copy") .. "##" .. n) then
+        if imgui.button(TR("Copiar", "Copy") .. "##" .. n) and exe_vivo() then
             json.dump_file("coop/copiar.json", { ip = ip })
             copiado_ip, copiado_ate = ip, os.clock() + 2
         end
@@ -113,7 +135,7 @@ end
 local function aba_inicio()
     imgui.text_colored(TR("ACOES RAPIDAS", "QUICK ACTIONS"), CINZA)
     imgui.spacing()
-    if cartao("h", TR("Hospedar", "Host"), TR("Espere o parceiro entrar no seu jogo.", "Wait for your partner to join your game.")) then pedir({ modo = "hospedar" }) end
+    if cartao("h", TR("Hospedar", "Host"), TR("Espere o parceiro entrar no seu jogo.", "Wait for your partner to join your game.")) and exe_vivo() then pedir({ modo = "hospedar" }) end
     imgui.spacing()
     if cartao("e", TR("Entrar com IP", "Join with IP"), TR("Use o IP que o parceiro passou.", "Use the IP your partner gave you.")) then aba = "conexao" end
     imgui.spacing()
@@ -129,9 +151,9 @@ local function aba_conexao()
     imgui.text_colored(TR("ENTRAR NO JOGO DO PARCEIRO", "JOIN YOUR PARTNER'S GAME"), CINZA)
     local mudou, v = imgui.input_text("IP##ipdele", ip_digitado)
     if mudou then ip_digitado = v end
-    if imgui.button(TR("  Entrar  ", "  Join  ") .. "##b_entrar") then entrar() end
+    if imgui.button(TR("  Entrar  ", "  Join  ") .. "##b_entrar") and exe_vivo() then entrar() end
     imgui.same_line()
-    if imgui.button(TR("  Hospedar  ", "  Host  ") .. "##b_hospedar") then pedir({ modo = "hospedar" }) end
+    if imgui.button(TR("  Hospedar  ", "  Host  ") .. "##b_hospedar") and exe_vivo() then pedir({ modo = "hospedar" }) end
     imgui.same_line()
     if imgui.button(TR("  Desconectar  ", "  Disconnect  ") .. "##b_parar") then pedir({ modo = "parar" }) end
 end
@@ -313,6 +335,7 @@ local function conteudo()
         imgui.text_colored("STATUS", CINZA)
         imgui.same_line()
         imgui.text_colored(t, cor)
+        if menu_aviso and os.clock() < menu_aviso_ate then imgui.text_colored(menu_aviso, VERMELHO) end
         imgui.separator()
         imgui.spacing()
         for _, a in ipairs(ABAS) do if a[1] == aba then a[4]() end end
@@ -331,6 +354,19 @@ re.on_frame(function()
         if ok1 and type(st2) == "table" then st = st2 end
         local ok2, pj2 = pcall(json.load_file, "coop/ping.json")
         if ok2 and type(pj2) == "table" then pj = pj2 end
+        -- correcao auditoria (M3): o exe reescreve status.json a cada 500 ms com t sempre novo;
+        -- t igual ao anterior congela o relogio (parado_desde), t mudando zera. Sem campo t (exe
+        -- antigo) os dois ficam nil e nada muda em relacao ao comportamento de antes
+        local t_agora = st and st.t
+        if type(t_agora) == "number" then
+            if t_agora ~= st_t_anterior then
+                st_t_anterior, st_parado_desde = t_agora, nil
+            elseif st_parado_desde == nil then
+                st_parado_desde = os.clock()
+            end
+        else
+            st_t_anterior, st_parado_desde = nil, nil
+        end
     end
     if not aberto then return end
 

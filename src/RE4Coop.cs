@@ -17,6 +17,17 @@ class RE4Coop
     // v71: idioma escolhido no menu do jogo (coop/menu.json, campo idioma). Sem menu.json = instalacao nova = ingles.
     static bool En = true;
     static string T(string pt, string en) { return En ? en : pt; }
+
+    // correcao auditoria: erro visivel no console, no maximo 1 a cada `intervalo` ms (antes catch vazio)
+    static int ultLogErro;
+    static void LogErro(string onde, string msg, int intervalo = 5000)
+    {
+        int ag = Environment.TickCount;
+        if (ag - ultLogErro < intervalo) return;
+        ultLogErro = ag;
+        Console.WriteLine("[erro] " + onde + ": " + msg);
+    }
+
     static void LerIdioma(string jogo)
     {
         try
@@ -121,7 +132,13 @@ class RE4Coop
         }
         // v74: sobras da versao de 4 a 8 jogadores (RE4Coop-Multi). Paradas aqui, mas rodando a toa todo quadro.
         // O RE4Coop-Multi poe de novo quando for aberto.
-        try { foreach (string f in Directory.GetFiles(auto, "coop_clone_j*.lua")) File.Delete(f); } catch { }
+        // correcao auditoria: avisa qual arquivo nao foi apagado (travado por jogo/antivirus = scripts obsoletos continuam)
+        try
+        {
+            foreach (string f in Directory.GetFiles(auto, "coop_clone_j*.lua"))
+                try { File.Delete(f); } catch (Exception e) { Console.WriteLine(T("Aviso: nao apaguei ", "Warning: could not delete ") + f + ": " + e.Message); }
+        }
+        catch (Exception e) { LogErro("limpeza clone_j", e.Message); }
         File.WriteAllBytes(Path.Combine(auto, "posicao.lua"), Recurso("posicao.lua"));
         File.WriteAllBytes(Path.Combine(auto, "coop_clone3.lua"), Recurso("coop_clone3.lua"));
         File.WriteAllBytes(Path.Combine(auto, "coop_inimigos.lua"), Recurso("coop_inimigos.lua"));
@@ -238,15 +255,15 @@ class RE4Coop
         string remote = Path.Combine(data, "remote.json");
 
         string pingArq = Path.Combine(data, "ping.json");
-        try { timeBeginPeriod(1); } catch { }
+        try { timeBeginPeriod(1); } catch (Exception e) { LogErro("timeBeginPeriod", e.Message); }
         var udp = new UdpClient(Porta);
-        try { udp.Client.IOControl(-1744830452, new byte[] { 0 }, null); } catch { }
+        try { udp.Client.IOControl(-1744830452, new byte[] { 0 }, null); } catch (Exception e) { LogErro("IOControl(UDP_CONNRESET)", e.Message); }
         string conexao = Path.Combine(data, "conexao.json");
         string statusArq = Path.Combine(data, "status.json");
         string modo = "parado";
         string pedidoAntes = "";
-        try { File.Delete(conexao); } catch { }
-        long env = 0, volta = 0, recAntes = 0;
+        try { File.Delete(conexao); } catch (Exception e) { LogErro("conexao.json", e.Message); } // stale request replay se falhar
+        long env = 0, volta = 0, recAntes = 0, statusT = 0;
         Receptor.Iniciar(udp, null, remote);
         if (ip != null) { Receptor.destino = new IPEndPoint(IPAddress.Parse(ip), Porta); modo = "entrar"; }
 
@@ -284,8 +301,11 @@ class RE4Coop
                                 Receptor.Hospedando = false; Receptor.destino = new IPEndPoint(a, Porta); modo = "entrar";
                                 Console.WriteLine(T("Entrando no jogo de ", "Joining the game at ") + a);
                             }
+                            else LogErro("conexao", T("IP invalido: ", "invalid IP: ") + mi.Groups[1].Value);
                         }
                         else if (novo == "parar") { Receptor.Hospedando = false; Receptor.destino = null; modo = "parado"; Console.WriteLine(T("Desconectado.", "Disconnected.")); }
+                        // correcao auditoria: pedido que nao e hospedar/entrar/parar era ignorado sem aviso
+                        else LogErro("conexao", T("pedido nao reconhecido: ", "unknown request: ") + (novo.Length > 0 ? novo : p));
                     }
                     // botao "Copiar" do menu: copia o IP para a area de transferencia do Windows
                     string copiarArq = Path.Combine(data, "copiar.json");
@@ -297,18 +317,29 @@ class RE4Coop
                         if (mc.Success)
                         {
                             string txt = mc.Groups[1].Value;
-                            var th = new Thread(() => { try { System.Windows.Forms.Clipboard.SetText(txt); } catch { } });
+                            bool copiado = false;
+                            var th = new Thread(() => { try { System.Windows.Forms.Clipboard.SetText(txt); copiado = true; } catch (Exception e) { LogErro("clipboard", e.Message); } });
                             th.SetApartmentState(ApartmentState.STA);
+                            th.IsBackground = true;
                             th.Start();
-                            th.Join(1000);
-                            Console.WriteLine(T("IP copiado: ", "IP copied: ") + txt);
+                            th.Join(300); // correcao auditoria: era 1000 ms travando o laco da ponte
+                            // correcao auditoria: avisa so o resultado de verdade (antes imprimia "copiado" sempre)
+                            if (copiado) Console.WriteLine(T("IP copiado: ", "IP copied: ") + txt);
+                            else LogErro("clipboard", T("nao consegui copiar o IP (300 ms) - copie manualmente: ", "could not copy IP (300 ms) - copy manually: ") + txt);
                         }
                     }
                     var d = Receptor.destino;
                     // v80: inteiro de uma vez (os chefes leem quem hospeda daqui)
-                    Receptor.GravarInteiro(statusArq, System.Text.Encoding.UTF8.GetBytes("{\"modo\":\"" + modo + "\",\"parceiro\":\"" + (d != null ? d.Address.ToString() : "") + "\",\"meus_ips\":\"" + meusIps + "\"}"));
+                    // correcao auditoria: campo "t" (contador que muda a cada gravacao) - o menu do jogo
+                    // usa para detectar que o exe parou (arquivo parado de mudar = exe morto)
+                    statusT++;
+                    string statusJson = "{\"modo\":\"" + modo + "\",\"t\":" + statusT
+                        + ",\"parceiro\":\"" + (d != null ? d.Address.ToString() : "")
+                        + "\",\"meus_ips\":\"" + meusIps + "\"}";
+                    if (!Receptor.GravarInteiro(statusArq, System.Text.Encoding.UTF8.GetBytes(statusJson)))
+                        LogErro("status.json", T("nao consegui gravar (o jogo pode ver estado velho)", "write failed (game may see stale state)"));
                 }
-                catch { }
+                catch (Exception e) { LogErro("conexao/menu", e.Message); }
             }
             try
             {
@@ -340,20 +371,31 @@ class RE4Coop
                     }
                 }
             }
-            catch { }
+            // correcao auditoria: falha de envio visivel (30 s de intervalo: enquanto o jogo nao abre, o local.json nao existe)
+            catch (Exception e) { LogErro("envio", e.Message, 30000); }
             volta++;
             if (agora - ultPing >= 250)
             {
                 ultPing = agora;
                 Receptor.MandarPing();
                 // v79: inteiro de uma vez (o jogo as vezes lia o ping.json vazio)
-                try { Receptor.GravarInteiro(pingArq, System.Text.Encoding.ASCII.GetBytes(Receptor.Json())); } catch { }
+                try
+                {
+                    if (!Receptor.GravarInteiro(pingArq, System.Text.Encoding.ASCII.GetBytes(Receptor.Json())))
+                        LogErro("ping.json", T("nao consegui gravar", "write failed"));
+                }
+                catch (Exception e) { LogErro("ping.json", e.Message); }
             }
             if (agora - ultConsole >= 5000)
             {
                 ultConsole = agora;
                 long rec = Receptor.Rec;
                 Console.WriteLine(T("enviados: ", "sent: ") + env + T("  recebidos: ", "  received: ") + rec + "  (" + (rec - recAntes) / 5 + "/s)  ping: " + Receptor.PingTexto());
+                // correcao auditoria: visibilidade - pacotes de terceiros descartados e falhas de gravacao
+                if (Receptor.Ignorados > 0)
+                    Console.WriteLine(T("  pacotes de terceiros descartados: ", "  third-party packets dropped: ") + Receptor.Ignorados + T(" (ultimo de ", " (last from ") + Receptor.IgnoradosDe + ")");
+                if (Receptor.GravFalhas > 0)
+                    Console.WriteLine(T("  falhas ao gravar pacote no disco: ", "  packet write failures: ") + Receptor.GravFalhas);
                 recAntes = rec;
             }
             Thread.Sleep(1); // v74: era 4 (que na pratica virava ~15 ms)

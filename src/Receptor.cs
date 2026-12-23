@@ -13,8 +13,14 @@ using System.Threading;
 static class Receptor
 {
     static UdpClient udp;
-    public static IPEndPoint destino;   // null = ainda sem parceiro (hospedando, esperando)
-    public static bool Hospedando;      // hospedar: o parceiro e quem mandar pacote primeiro
+    // correcao auditoria: volatile - destino/Hospedando sao escritos pelas duas threads (ponte e receptora)
+    public static volatile IPEndPoint destino;   // null = ainda sem parceiro (hospedando, esperando)
+    public static volatile bool Hospedando;      // hospedar: o parceiro e quem mandar pacote primeiro
+    public static long Ignorados;                // pacotes de terceiros descartados
+    public static string IgnoradosDe = "";       // endereco do ultimo terceiro descartado
+    static long[] pingT0s = new long[8];         // eco do NOSSO relogio dos ultimos PINGs enviados
+    static int pingT0i;
+    static int ultLogRede;
     static string remote;
     static readonly Stopwatch relogio = Stopwatch.StartNew();
     static double ping = -1, pingMedio = -1;
@@ -47,6 +53,15 @@ static class Receptor
         return true;
     }
 
+    // correcao auditoria: erro de rede visivel, no maximo 1 a cada 5 s (antes o catch engolia tudo)
+    public static void LogRede(string onde, string msg)
+    {
+        int ag = Environment.TickCount;
+        if (ag - ultLogRede < 5000) return;
+        ultLogRede = ag;
+        Console.WriteLine("[rede] " + onde + ": " + msg);
+    }
+
     static void Laco()
     {
         var de = new IPEndPoint(IPAddress.Any, 0);
@@ -55,8 +70,21 @@ static class Receptor
             try
             {
                 byte[] p = udp.Receive(ref de);
-                if (Hospedando && (destino == null || !destino.Equals(de))) destino = new IPEndPoint(de.Address, de.Port);
-                if (destino == null) continue;
+                // correcao auditoria: so aceita pacotes do parceiro. No host adota so o PRIMEIRO remetente
+                // (depois fica fixado); no join o destino ja vem configurado. Terceiro e descartado aqui,
+                // antes de virar remote.json (antes qualquer um injetava estado do "parceiro" no jogo).
+                if (destino == null)
+                {
+                    if (!Hospedando) continue;
+                    destino = new IPEndPoint(de.Address, de.Port);
+                    Ignorados = 0; IgnoradosDe = "";
+                    Console.WriteLine("parceiro conectado: " + de.Address);
+                }
+                else if (!destino.Equals(de))
+                {
+                    Ignorados++; IgnoradosDe = de.Address.ToString();
+                    continue;
+                }
                 if (Comeca(p, "PING"))
                 {
                     p[1] = (byte)'O'; // devolve como PONG, com o mesmo tempo
@@ -64,14 +92,21 @@ static class Receptor
                 }
                 else if (Comeca(p, "PONG"))
                 {
-                    long t0 = BitConverter.ToInt64(p, 4);
-                    double ms = (relogio.ElapsedTicks - t0) * 1000.0 / Stopwatch.Frequency;
-                    if (ms >= 0 && ms < 5000)
+                    // correcao auditoria: so aceita eco de um PING que NOS mandamos (t0 gravado no nosso
+                    // relogio aqui). PING/PONG forjado nao casa com nenhum t0 guardado e cai fora.
+                    long eco = BitConverter.ToInt64(p, 4);
+                    long t0 = 0;
+                    if (eco != 0) for (int i = 0; i < 8; i++) if (pingT0s[i] == eco) { t0 = eco; break; }
+                    if (t0 != 0)
                     {
-                        ping = ms;
-                        if (ms > 80) PingPicos++;
-                        if (ms > PingMaior) PingMaior = ms;
-                        pingMedio = pingMedio < 0 ? ms : pingMedio * 0.8 + ms * 0.2;
+                        double ms = (relogio.ElapsedTicks - t0) * 1000.0 / Stopwatch.Frequency;
+                        if (ms >= 0 && ms < 5000)
+                        {
+                            ping = ms;
+                            if (ms > 80) PingPicos++;
+                            if (ms > PingMaior) PingMaior = ms;
+                            pingMedio = pingMedio < 0 ? ms : pingMedio * 0.8 + ms * 0.2;
+                        }
                     }
                 }
                 else if (p.Length > 12)
@@ -82,7 +117,11 @@ static class Receptor
                     ultimoRec = relogio.ElapsedMilliseconds;
                 }
             }
-            catch { Thread.Sleep(1); }
+            catch (Exception e)
+            {
+                LogRede("receber", e.Message);
+                Thread.Sleep(1);
+            }
         }
     }
 
@@ -137,13 +176,17 @@ static class Receptor
             byte[] p;
             lock (trava) { p = pendente; pendente = null; }
             if (p == null) continue;
+            // correcao auditoria: gravao falhou -> conta (antes o pacote sumia em silencio e o boneco congelava)
             if (GravarInteiro(remote, p))
             {
                 contador++;
-                GravarInteiro(arqN, System.Text.Encoding.ASCII.GetBytes("{\"n\":" + contador + "}"));
+                if (!GravarInteiro(arqN, System.Text.Encoding.ASCII.GetBytes("{\"n\":" + contador + "}"))) GravFalhas++;
             }
+            else GravFalhas++;
         }
     }
+
+    public static long GravFalhas;          // pacotes que o disco nao gravou (mostrado na janela)
 
     public static void MandarPing()
     {
@@ -151,10 +194,12 @@ static class Receptor
         {
             byte[] pg = new byte[12];
             pg[0] = (byte)'P'; pg[1] = (byte)'I'; pg[2] = (byte)'N'; pg[3] = (byte)'G';
-            Array.Copy(BitConverter.GetBytes(relogio.ElapsedTicks), 0, pg, 4, 8);
+            long t0 = relogio.ElapsedTicks;
+            Array.Copy(BitConverter.GetBytes(t0), 0, pg, 4, 8);
+            pingT0s[pingT0i = (pingT0i + 1) & 7] = t0; // eco esperado do NOSSO relogio (anel de 8)
             if (destino != null) udp.Send(pg, pg.Length, destino);
         }
-        catch { }
+        catch (Exception e) { LogRede("ping", e.Message); }
     }
 
     static bool Vivo()

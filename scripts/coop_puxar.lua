@@ -79,6 +79,13 @@ end
 function coop_ir_ate_parceiro()
     local r = coop_ler_remoto and coop_ler_remoto()
     if not (r and r.x) then avisar(TR("Ir ate o parceiro: sem dados dele", "Go to partner: no data from your partner"), 3, 0xFF5A5AE6); return end
+    -- correcao auditoria (M5): visto_em so muda quando chega um pacote com t novo (posicao.lua);
+    -- remote.json congelado ha 3 s = exe ou parceiro parados, teleportar para posicao velha errado
+    if not (visto_em and os.clock() - visto_em < 3) then
+        if visto_em then L(string.format("ir ate o parceiro: sem pacote novo ha %.1f s", os.clock() - visto_em)) end
+        avisar(TR("Ir ate o parceiro: sem dados novos do parceiro", "Go to partner: no fresh partner data"), 3, 0xFF5A5AE6)
+        return
+    end
     teleportar(r.x, r.y, r.z, "fui ate o parceiro")
     avisar(TR("Indo ate o parceiro", "Going to your partner"), 3)
 end
