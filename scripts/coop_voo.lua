@@ -81,3 +81,11 @@ re.on_frame(function()
     end
 end)
 re.on_pre_application_entry("LateUpdateBehavior", function() pcall(segurar) end)
+
+-- v80: save carregado (o posicao.lua chama uns 2 s depois): esquece o que era da partida anterior,
+-- como o Reset scripts fazia. Opcoes e escolhas do menu ficam.
+coop_ao_carregar = coop_ao_carregar or {}
+coop_ao_carregar[#coop_ao_carregar + 1] = function()
+    voo.on = false -- com o voo ligado, o Leon ficava preso no ar do save antigo
+    aviso, aviso_ate = nil, 0
+end

@@ -1,4 +1,4 @@
--- RE4 Coop v29: inimigos iguais nos dois jogos (vida, posicao, acoes e morte).
+-- RE4 Coop v80: inimigos iguais nos dois jogos (vida, posicao, acoes e morte).
 -- v79: dano somado dos dois (dd), velocidade da animacao medida, cachorros ate 14 m/s, altura de quem voa,
 -- troca de dono mais calma, golpe nos mortos que continuavam agindo (RPG).
 -- v80: chefes grandes sincronizados inteiros com ajuste proprio (dono = quem hospeda, sem teletransporte, mistura
@@ -38,10 +38,18 @@ local function morte_processada(c)
     return ok and v == true
 end
 
--- v52: chefes. Luta de chefe tem fases e cutscenes, entao o script so divide a VIDA:
--- nao puxa posicao, nao troca animacao e nao forca a queda. Cada jogo cuida do resto.
--- Chefe = vida maxima a partir de CHEFE_VIDA, ou tipo na lista coop/chefes.json (a lista cresce sozinha).
-local CHEFE_VIDA = 4000
+-- v52: chefes. Luta de chefe tem fases e cutscenes, entao o script trata em dois niveis:
+-- "chefao" (vida maxima a partir de 20000 e tipo nao-comum, e nao marcado como false em coop/chefes.json):
+-- sincronizado inteiro: posicao puxada (desliza ate o ponto do parceiro, sem teletransporte, ver LateUpdate),
+-- animacao trocada com mistura mais longa (ver UpdateMotion) e dono fixo = quem hospeda (ver "chefao" abaixo).
+-- No barco (Del Lago) ou com o modo chefe do F10 ligado, ele cai no nivel de baixo.
+-- "chefe" (modo chefe do F10 ligado e vida maxima a partir de CHEFE_VIDA, ou tipo marcado como true em
+-- coop/chefes.json): so divide a VIDA, nao puxa posicao, nao troca animacao e nao forca a queda.
+-- Cada jogo cuida do resto. A lista coop/chefes.json cresce sozinha.
+-- v52b: a vida sozinha nao separa chefe de mini-chefe (Dr. Salvador 10000, Mendez 11000, Regenerador 30000),
+-- por isso o modo chefe e um botao no F10 (Opcoes): voce liga na luta de chefe e desliga depois.
+-- Com ele ligado, inimigo com vida maxima a partir de 5000 vira chefe (Krauser fase 1 tem 5500).
+local CHEFE_VIDA = 5000
 local chefes = {}
 pcall(function() local c = json.load_file("coop/chefes.json"); if c then chefes = c end end)
 local tipos_vistos, tipos_mudou = {}, false
@@ -52,10 +60,7 @@ local function vida_max(hp)
         if ok and type(v) == "number" and v > 0 then return v end
     end
 end
--- v52b: a vida sozinha nao separa chefe de mini-chefe (Dr. Salvador 10000, Mendez 11000, Regenerador 30000).
--- Entao o modo chefe e um botao no F10 (Opcoes): voce liga na luta de chefe e desliga depois.
--- Com ele ligado, inimigo com vida maxima a partir de 5000 vira chefe (Krauser fase 1 tem 5500).
-CHEFE_VIDA = 5000
+-- o modo chefe do F10 (botao em Opcoes, desligado por padrao) usa CHEFE_VIDA la em cima
 local CHEFE_AUTO = 20000
 -- v80: o seu Leon esta num barco (luta do Del Lago); lido uma vez por quadro no on_frame
 local no_barco = false
@@ -319,15 +324,30 @@ end
 
 -- dados que chegaram do parceiro
 local function processar_remoto(r)
-    if not r or not r.e then return end
-    if r.x then parceiro_pos = { r.x, r.y, r.z } end
+    if type(r) ~= "table" or type(r.e) ~= "table" then return end
+    -- correcao auditoria: posicao so com x, y e z todos numeros
+    if type(r.x) == "number" and type(r.y) == "number" and type(r.z) == "number" then parceiro_pos = { r.x, r.y, r.z } end
     local agora = os.clock()
     local tp = type(r.t) == "number" and r.t or nil -- v79: hora do pacote no relogio do parceiro
     local ids_dele = {}
-    for _, it in ipairs(r.e) do if it.id then ids_dele[it.id] = true end end
-    for _, it in ipairs(r.e) do
-        local id = it.id
+    local n_e = math.min(#r.e, 512) -- correcao auditoria: teto de 512 itens por pacote
+    for i = 1, n_e do
+        local it = r.e[i]
+        local id = type(it) == "table" and it.id or nil
+        if type(id) == "string" or type(id) == "number" then ids_dele[id] = true end
+    end
+    for i = 1, n_e do
+        local it = r.e[i]
+        local id = type(it) == "table" and it.id or nil
         local c = id and por_id[id]
+        -- correcao auditoria: campos validados antes de usar; item invalido e pulado (goto no fim do corpo)
+        if type(it) ~= "table" then goto continue end
+        if type(id) ~= "string" and type(id) ~= "number" then goto continue end
+        if it.hp ~= nil and type(it.hp) ~= "number" then goto continue end
+        -- posicao so vale com x, y e z juntos e numericos (o exe manda os tres ou nenhum; it.d vem junto)
+        if (it.x ~= nil or it.y ~= nil or it.z ~= nil or it.d ~= nil) and (type(it.x) ~= "number" or type(it.y) ~= "number" or type(it.z) ~= "number") then goto continue end
+        if it.m ~= nil and (type(it.m) ~= "table" or type(it.m[1]) ~= "number" or type(it.m[2]) ~= "number" or type(it.m[3]) ~= "number") then goto continue end
+        if it.q ~= nil and type(it.q) ~= "table" then goto continue end
         -- v44: morte que nao achou o inimigo certo pelo codigo (codigo diferente nos dois PCs, ou repetido):
         -- procura o inimigo vivo mais perto do lugar onde ele morreu, so entre os que o parceiro nao conhece
         if it.hp and it.hp <= 0 and it.x then
@@ -354,7 +374,6 @@ local function processar_remoto(r)
                     matar(sm, melhor, melhor:call("get_HitPoint"))
                     sm.morte_parceiro = sm.morte_parceiro or frame
                     sm.morto_remoto = sm.morto_remoto or frame
-                    log_lugar = (log_lugar or 0) + 1
                 end
             end
         end
@@ -464,6 +483,7 @@ local function processar_remoto(r)
                 end
             end
         end
+        ::continue::
     end
 end
 

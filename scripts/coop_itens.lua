@@ -142,17 +142,20 @@ re.on_frame(function()
         -- 2) o que o parceiro pegou
         if not ligado then return end
         local r = coop_ler_remoto and coop_ler_remoto() or json.load_file("coop/remote.json")
-        if r and r.it then
-            for _, v in ipairs(r.it) do
-                if not recebidos[v] then
+        if type(r) == "table" and type(r.it) == "table" then
+            -- correcao auditoria: no maximo 64 valores por pacote, so numeros; recebidos so anota o que
+            -- a gente conhece (valor desconhecido nao enche a tabela: ele e revisto a cada 30 quadros)
+            for i = 1, math.min(#r.it, 64) do
+                local v = r.it[i]
+                if type(v) == "number" and not recebidos[v] then
                     -- v45: nao entrega na hora (entregar no meio de uma acao, como usar a manivela, crashou o jogo).
                     -- Fica na fila e so entra quando voce clicar "Receber agora" no menu F10.
-                    recebidos[v] = true
                     local nome = tostring(v)
                     local chave = false
                     for _, it in ipairs(ids) do if it.v == v then nome, chave = it.nome, true end end
                     -- v50: so chaves (sm74); versoes antigas do parceiro mandavam municao e tesouro tambem
                     if chave then
+                        recebidos[v] = true
                         fila[#fila + 1] = { v = v, nome = nome }
                         L("parceiro pegou " .. nome .. ": na fila")
                     end

@@ -59,7 +59,8 @@ local function ler_arquivo_remoto()
         if n_novo then n_ultimo, n_lido_em = n_novo, os.clock() end -- v79: so marca o contador com o pacote lido inteiro
         coop_remoto = r
         -- v74: coop_remoto_chegou = hora (os.clock) em que o pacote novo chegou; o boneco usa para prever o movimento
-        if r.t ~= remoto_t then remoto_t = r.t; coop_remoto_seq = coop_remoto_seq + 1; coop_remoto_chegou = os.clock() end
+        -- correcao auditoria: so avanca a sequencia quando t e numero (t invalido nao conta como pacote novo)
+        if type(r.t) == "number" and r.t ~= remoto_t then remoto_t = r.t; coop_remoto_seq = coop_remoto_seq + 1; coop_remoto_chegou = os.clock() end
     end
     return coop_remoto
 end
@@ -83,7 +84,11 @@ pcall(function()
     end
 end)
 local function reset_automatico()
-    for _, f in ipairs(coop_ao_carregar) do pcall(f) end
+    for _, f in ipairs(coop_ao_carregar) do
+        -- correcao auditoria: mostra qual script falhou no reset (o pcall so engolia o erro)
+        local ok, e = pcall(f)
+        if not ok then log.info("[coop] reset falhou: " .. tostring(e)) end
+    end
     alvo, suave = nil, nil
     aviso_reset_ate = os.clock() + 4
     pcall(function() log.info("[coop] save carregado: estado do co-op reiniciado (" .. #coop_ao_carregar .. " scripts)") end)
@@ -209,7 +214,7 @@ re.on_frame(function()
                     if not okj then jr, jp = ler_juntas(elems, false) end
                     pacote.jr, pacote.jp = jr, jp
                 end
-                -- pecas visiveis (roupa, cabelo, cabeca, arma na mao), recalculadas a cada 30 quadros
+                -- pecas visiveis (roupa, cabelo, cabeca, arma na mao), recalculadas a cada 10 quadros
                 -- v79: a lista vai no pacote so quando e recalculada (1 a cada 5 pacotes); o boneco do parceiro
                 -- guarda a ultima que recebeu. O pacote fica ~25% menor para gravar, mandar e ler.
                 local visual_novo = not visual or frame % 10 == 0
@@ -219,7 +224,7 @@ re.on_frame(function()
             if coop_lista_inimigos then pacote.e = coop_lista_inimigos() end
             if coop_lista_flags then pacote.f = coop_lista_flags() end
             if coop_lista_itens then pacote.it = coop_lista_itens() end
-        if coop_lista_portas then pacote.pt = coop_lista_portas() end
+            if coop_lista_portas then pacote.pt = coop_lista_portas() end
             -- v53: campos extras de outros scripts (sn = sons do coop_som, gr = granadas do coop_granadas)
             if coop_extras then for k, f in pairs(coop_extras) do local okx, vx = pcall(f); if okx then pacote[k] = vx end end end
             if coop_meu_nome and #coop_meu_nome > 0 then pacote.nm = coop_meu_nome end
@@ -228,8 +233,10 @@ re.on_frame(function()
         -- v74: le o pacote do parceiro em todo quadro (antes a cada 2): o boneco recebe o movimento ate 1 quadro antes
         do
             local r = ler_arquivo_remoto()
-            if r and r.x then alvo = { x = r.x, y = r.y, z = r.z } end
-            if r and r.t and r.t ~= ultimo_t then ultimo_t, visto_em = r.t, os.clock() end
+            -- correcao auditoria: so usa posicao nova quando x, y e z sao todos numeros
+            if r and type(r.x) == "number" and type(r.y) == "number" and type(r.z) == "number" then alvo = { x = r.x, y = r.y, z = r.z } end
+            -- correcao auditoria: pacote novo so com t numerico (t invalido nao renova visto_em)
+            if r and type(r.t) == "number" and r.t ~= ultimo_t then ultimo_t, visto_em = r.t, os.clock() end
             if r and type(r.nm) == "string" and #r.nm > 0 then nome_parceiro = string.upper(r.nm:sub(1, 16)) end
         end
 
@@ -238,6 +245,8 @@ re.on_frame(function()
         end
         if alvo then
             -- suavizacao: anda 20% do caminho ate o alvo a cada quadro
+            -- correcao auditoria: se suave ficou com valor invalido (pacote forjado), zera e recomeca do alvo
+            if suave and type(suave.x) ~= "number" then suave = nil end
             if not suave then suave = { x = alvo.x, y = alvo.y, z = alvo.z } end
             suave.x = suave.x + (alvo.x - suave.x) * 0.2
             suave.y = suave.y + (alvo.y - suave.y) * 0.2

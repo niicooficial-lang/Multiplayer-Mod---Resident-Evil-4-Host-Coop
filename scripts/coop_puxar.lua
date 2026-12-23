@@ -136,13 +136,18 @@ re.on_frame(function()
         if frame % 2 == 0 then
             local r = coop_ler_remoto and coop_ler_remoto()
             -- o parceiro pediu para puxar voce
-            if r and type(r.pu) == "table" and r.pu[1] and r.pu[1] ~= ultimo_recebido then
-                ultimo_recebido = r.pu[1]
-                local x, y, z = r.pu[2], r.pu[3], r.pu[4]
-                if p and x and dist2({ x = x, z = z }, p) < 400 * 400 then
-                    teleportar(x, y, z, "parceiro me puxou n=" .. tostring(r.pu[1]))
+            if r and type(r.pu) == "table" and type(r.pu[1]) == "number" and r.pu[1] ~= ultimo_recebido then
+                -- pu = { n, x, y, z }; correcao auditoria: TODOS os campos conferidos (coordenadas,
+                -- altura e distancia) antes de qualquer escrita; pedido torto nao vira teleporte
+                local n, x, y, z = r.pu[1], r.pu[2], r.pu[3], r.pu[4]
+                local valido = type(x) == "number" and type(y) == "number" and type(z) == "number"
+                    and p and math.abs(y - p.y) < 30 and dist2({ x = x, z = z }, p) < 400 * 400
+                ultimo_recebido = n -- numero ja conferido: marca o pedido como atendido
+                if valido then
+                    teleportar(x, y, z, "parceiro me puxou n=" .. tostring(n))
                     caminho = {}
-                    local nome = (coop_nome_dele and #coop_nome_dele > 0 and coop_nome_dele) or r.nm or TR("O parceiro", "Your partner")
+                    local nm = (type(r.nm) == "string" and r.nm:sub(1, 16)) or nil
+                    local nome = (coop_nome_dele and #coop_nome_dele > 0 and coop_nome_dele) or nm or TR("O parceiro", "Your partner")
                     avisar(nome .. TR(" puxou voce para perto dele", " pulled you over to them"), 3)
                 else
                     L("pedido de puxar ignorado (longe demais ou sem posicao)")

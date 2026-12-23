@@ -29,21 +29,24 @@ local function faixa(x, y, w, h, r, g, b, a_max, passos, cheio)
 end
 
 local function medir(fonte, txt)
-    imgui.push_font(fonte)
+    -- correcao auditoria: fonte que nao carregou fica nil; nao entra no imgui
+    local tem = fonte ~= nil
+    if tem then imgui.push_font(fonte) end
     local ok, t = pcall(imgui.calc_text_size, txt)
-    imgui.pop_font()
+    if tem then imgui.pop_font() end
     if ok and t then return t.x, t.y end
     return #txt * 9, 18
 end
 
 local function escrever(fonte, txt, x, y, a, r, g, b)
-    imgui.push_font(fonte)
+    local tem = fonte ~= nil
+    if tem then imgui.push_font(fonte) end
     pcall(function()
         draw.text(txt, x + 1, y + 2, cor(a * 0.55, 0, 0, 0)) -- sombra macia
         draw.text(txt, x + 1, y + 1, cor(a * 0.8, 0, 0, 0))  -- sombra
         draw.text(txt, x, y, cor(a, r, g, b))
     end)
-    imgui.pop_font()
+    if tem then imgui.pop_font() end
 end
 
 function coop_desenhar_placa(cx, cy, dist)
@@ -85,3 +88,7 @@ function coop_desenhar_placa(cx, cy, dist)
     faixa(x - 6, ly, W + 12, 1, 232, 218, 255, alfa * 0.75, 24, 1.6)
     faixa(x - 12, ly + 2, W + 24, 2, 150, 105, 255, alfa * 0.28, 24, 1.6)
 end
+
+-- correcao auditoria: as fontes nao carregaram (arquivos faltando no reframework\fonts):
+-- sem placa, e o posicao.lua volta para o nome simples do parceiro
+if not fonte_nome or not fonte_pers then coop_desenhar_placa = nil end

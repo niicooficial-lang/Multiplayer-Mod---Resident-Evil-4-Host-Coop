@@ -20,7 +20,6 @@ local SIG_CRIAR = "createRequestInfo(soundlib.SoundTriggerInfo, via.GameObject, 
 local SIG_TOCAR = "trigger(soundlib.SoundManager.RequestInfo)"
 local ligado = true
 local seq, saida = os.time() * 100, {}   -- sons que vao no pacote: { n, k, s, j, t }; comeca pela hora (nunca repete numero)
-local pedidos = {}                 -- pedido de som -> dados, ate ele tocar
 local tocando = false              -- true enquanto este script toca um som do parceiro (para nao mandar de volta)
 local meu_corpo = nil
 local dono_cache = {}              -- endereco do objeto da arma -> true se a arma e sua
@@ -676,10 +675,7 @@ re.on_frame(function()
                 meus_conts, meus_flash = novo, flash
             end)
         end
-        if corpo:get_address() ~= meu_corpo then meu_corpo = corpo:get_address(); dono_cache = {}; pedidos = {} end
-        -- limpa pedidos que nunca tocaram
-        local n = 0; for _ in pairs(pedidos) do n = n + 1 end
-        if n > 500 then pedidos = {} end
+        if corpo:get_address() ~= meu_corpo then meu_corpo = corpo:get_address(); dono_cache = {} end
 
         -- v71: a tecla F4 (teste de eco dos seus sons no boneco do parceiro) foi tirada: quem apertava sem
         -- querer ouvia os proprios sons repetidos. O teste so liga com o boneco de mentira do F9 (coop_teste).
@@ -711,7 +707,9 @@ re.on_frame(function()
         end
         local lista = r and r.sn
         if type(lista) ~= "table" or #lista == 0 then return end
-        local maior = lista[#lista][1] or 0
+        -- correcao auditoria: o ultimo item pode nao ser tabela (pacote escrito por outro processo)
+        local ultimo = lista[#lista]
+        local maior = (type(ultimo) == "table" and tonumber(ultimo[1])) or 0
         -- primeiro pacote, ou o parceiro reiniciou o jogo: so marca onde esta, sem tocar o que ja passou
         if not ultimo_n or maior < ultimo_n then ultimo_n = maior; return end
         if not ligado then ultimo_n = maior; return end
@@ -744,7 +742,7 @@ coop_extras.sa = coop_lista_sons_armas
 -- como o Reset scripts fazia. Opcoes e escolhas do menu ficam.
 coop_ao_carregar = coop_ao_carregar or {}
 coop_ao_carregar[#coop_ao_carregar + 1] = function()
-    pedidos, meu_corpo, dono_cache, meus_conts, meus_flash, corpo_end = {}, nil, {}, {}, {}, 0
+    meu_corpo, dono_cache, meus_conts, meus_flash, corpo_end = nil, {}, {}, {}, 0
     cache_cont, parceiro_go, parceiro_procurado_em = {}, nil, -1000
     armas_cache, armas_lidas_em, por_gatilho, por_gatilho_em = {}, -1000, {}, -1000
     voz_cache = {} -- as vozes caladas do Leon (mutados) ficam, para poder soltar depois

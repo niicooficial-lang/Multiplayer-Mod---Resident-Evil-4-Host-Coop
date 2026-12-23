@@ -96,7 +96,11 @@ re.on_frame(function()
             local r = coop_ler_remoto and coop_ler_remoto() or json.load_file("coop/remote.json")
             local pedi = 0
             local pode = coop_jogo_estavel and coop_jogo_estavel(r, 40)
-            for _, s in ipairs(pode and r and r.f or {}) do
+            -- correcao auditoria: lista do parceiro so itera se for tabela, com teto de 1024 marcas
+            local fl = (type(r) == "table" and type(r.f) == "table") and r.f or {}
+            local n_f = pode and math.min(#fl, 1024) or 0
+            for i = 1, n_f do
+                local s = fl[i]
                 -- so liga a marca se ela solta algum inimigo que existe no parceiro e falta aqui
                 local precisa = false
                 for i in pairs(flag_ids[s] or {}) do if coop_faltando and coop_faltando[i] then precisa = true end end
@@ -107,7 +111,7 @@ re.on_frame(function()
                     L("liguei marca " .. s .. " ok=" .. tostring(okr) .. " " .. tostring(er))
                 end
             end
-            txt = string.format("marcas: %d vistas, %d ligadas aqui, %d ligadas no parceiro, %d pedidas agora", total, #novo, #(r and r.f or {}), pedi)
+            txt = string.format("marcas: %d vistas, %d ligadas aqui, %d ligadas no parceiro, %d pedidas agora", total, #novo, #fl, pedi)
         end)
         if not ok then txt = "marcas erro: " .. tostring(e) end
     end

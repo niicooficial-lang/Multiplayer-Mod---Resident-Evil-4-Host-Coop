@@ -14,29 +14,6 @@ local function id_do_param(p)
     end
 end
 
-local pendentes = {}
-local despejou = false
-local function despejar(ctl, p)
-    if despejou then return end
-    despejou = true
-    for _, obj in ipairs({ ctl, p }) do
-        local td = obj:get_type_definition()
-        while td do
-            local nomes = {}
-            for _, m in ipairs(td:get_methods()) do nomes[#nomes + 1] = m:get_name() end
-            L("METODOS " .. td:get_full_name() .. ": " .. table.concat(nomes, ","))
-            local campos = {}
-            for _, f in ipairs(td:get_fields()) do
-                local ok, v = pcall(function() return obj:get_field(f:get_name()) end)
-                campos[#campos + 1] = f:get_name() .. "=" .. tostring(ok and v)
-            end
-            L("CAMPOS " .. td:get_full_name() .. ": " .. table.concat(campos, ","))
-            td = td:get_parent_type()
-            if td and td:get_full_name():find("^System") then break end
-        end
-    end
-end
-
 local listou_cm = false
 local function listar_cm()
     if listou_cm then return end
@@ -122,8 +99,7 @@ local function tentar(faltando)
                 -- so o pedido simples (o que fez o Salvador nascer certo); o resto quebrava o carregamento
                 pcall(function() ctl:call("setSpawnEnabled", true) end)
                 local ok, e = pcall(function() ctl:call("permitSpawn", p) end)
-                local ok2, e2, ok3, e3 = true, nil, true, nil
-                L("pedi spawn de " .. s .. " permit=" .. tostring(ok) .. "/" .. tostring(ok2) .. " " .. tostring(e2) .. " ready=" .. tostring(ok3) .. " " .. tostring(e3)
+                L("pedi spawn de " .. s .. " permit=" .. tostring(ok) .. " " .. tostring(e)
                   .. " RequestedReady=" .. tostring(p:get_field("RequestedReady")) .. " RequestedSpawn=" .. tostring(p:get_field("RequestedSpawn")))
             end
         end
@@ -133,22 +109,11 @@ end
 
 re.on_frame(function()
     frame = frame + 1
-    -- 1 segundo depois do pedido, manda o nascedouro ativar
-    for i = #pendentes, 1, -1 do
-        local q = pendentes[i]
-        if frame - q.f >= 60 then
-            table.remove(pendentes, i)
-            local ok, e = pcall(function() q.p:call("activateSpawn") end)
-            local ok2, rr = pcall(function() return q.p:get_field("RequestedReady") end)
-            local ok3, rs = pcall(function() return q.p:get_field("RequestedSpawn") end)
-            L("ativei " .. q.s .. " ok=" .. tostring(ok) .. " " .. tostring(e) .. " RequestedReady=" .. tostring(rr) .. " RequestedSpawn=" .. tostring(rs))
-        end
-    end
     -- v53: desencontrado das outras tarefas periodicas e usando o pacote ja lido pelo posicao.lua
     if (frame + 45) % 90 ~= 0 then if not coop_hud_limpo then draw.text(txt, 20, 120, 0xFFAAAAFF) end; return end
     local ok, e = pcall(function()
         local r = coop_ler_remoto and coop_ler_remoto() or json.load_file("coop/remote.json")
-        if not r or not r.e then return end
+        if not r or type(r.e) ~= "table" then return end
         local cm = sdk.get_managed_singleton("chainsaw.CharacterManager")
         -- trava de seguranca: so pede spawn com o jogo estavel ha 10 s e o parceiro perto (mesma area)
         if not coop_jogo_estavel or not coop_jogo_estavel(r, 40) then
@@ -164,8 +129,10 @@ re.on_frame(function()
             if okid and s then tenho[s] = true end
         end
         local faltando, n = {}, 0
-        for _, it in ipairs(r.e) do
-            if it.id and not tenho[it.id] and (it.hp or 0) > 0 then faltando[it.id] = true; n = n + 1 end
+        -- correcao auditoria: no maximo 512 itens do pacote por leitura
+        for i = 1, math.min(#r.e, 512) do
+            local it = r.e[i]
+            if type(it) == "table" and it.id and not tenho[it.id] and (it.hp or 0) > 0 then faltando[it.id] = true; n = n + 1 end
         end
         coop_faltando = faltando
         local achou = n > 0 and tentar(faltando) or 0
@@ -179,5 +146,5 @@ end)
 -- como o Reset scripts fazia. Opcoes e escolhas do menu ficam.
 coop_ao_carregar = coop_ao_carregar or {}
 coop_ao_carregar[#coop_ao_carregar + 1] = function()
-    pedidos, pendentes, despejou = {}, {}, false
+    pedidos = {}
 end

@@ -71,9 +71,10 @@ local function aplicar_bits(c, p)
     end
     local velho_pe, velho_me = c.pe or "", c.me or ""
     pcall(function()
-        local n = math.max(#pe, #velho_pe)
+        -- correcao auditoria: as strings vem do parceiro; o posicao.lua manda no maximo 64 (mesmo limite aqui)
+        local n = math.min(math.max(#pe, #velho_pe), 64)
         for i = 1, n do c.mesh:call("setPartsEnable", i - 1, pe:sub(i, i) ~= "0") end
-        n = math.max(#me, #velho_me)
+        n = math.min(math.max(#me, #velho_me), 64)
         for i = 1, n do c.mesh:call("setMaterialsEnable", i - 1, me:sub(i, i) ~= "0") end
     end)
     c.pe, c.me, c.bits_em, c.bits_vezes = pe, me, frame, (c.bits_vezes or 0) + 1
@@ -350,7 +351,10 @@ re.on_frame(function()
         do
             local r = coop_ler_remoto and coop_ler_remoto() or json.load_file("coop/remote.json")
             local seq_agora = coop_remoto_seq or frame
-            if r and r.x and seq_agora ~= seq_clone then
+            -- correcao auditoria: o pacote vem de arquivo escrito por outro processo; so entra a posicao
+            -- se x/y/z forem numeros de verdade (um campo torto nao pode virar estado do boneco)
+            local pos_ok = r and type(r.x) == "number" and type(r.y) == "number" and type(r.z) == "number"
+            if pos_ok and seq_agora ~= seq_clone then
                 seq_clone = seq_agora
                 local novo = { x = r.x, y = r.y, z = r.z }
                 if alvo and alvo_t and type(r.t) == "number" and r.t > alvo_t and r.t - alvo_t < 0.5 then
@@ -366,9 +370,21 @@ re.on_frame(function()
                     vel = { x = 0, y = 0, z = 0 }
                 end
                 alvo, alvo_t, alvo_chegou = novo, type(r.t) == "number" and r.t or nil, coop_remoto_chegou or os.clock()
-                if r.jr and r.jp then pose_remota = r end
-                if r.v and #r.v > 0 then visual_remoto = r.v end
-                if r.t and r.t ~= ultimo_t_clone then ultimo_t_clone, visto_clone = r.t, os.clock() end
+                -- correcao auditoria: a pose so entra com jr na tabuada de 4, jp na de 3 e rotacao de 4 numeros
+                -- (avancar_pose le jr[k*4..] e jp[k*3..]; nlerp faz conta com os 4 da rotacao)
+                local rot = r.r
+                local rot_ok = rot == nil or (type(rot) == "table" and type(rot[1]) == "number" and type(rot[2]) == "number"
+                    and type(rot[3]) == "number" and type(rot[4]) == "number")
+                if type(r.jr) == "table" and #r.jr % 4 == 0 and type(r.jp) == "table" and #r.jp % 3 == 0 and rot_ok then
+                    pose_remota = r
+                end
+                if type(r.v) == "table" and #r.v > 0 then
+                    local v = {}
+                    -- correcao auditoria: no maximo 64 pecas por pacote (uma lista torta nao monta 10 mil objetos)
+                    for i = 1, math.min(#r.v, 64) do v[i] = r.v[i] end
+                    visual_remoto = v
+                end
+                if type(r.t) == "number" and r.t ~= ultimo_t_clone then ultimo_t_clone, visto_clone = r.t, os.clock() end
             end
         end
         if frame % 60 == 1 then

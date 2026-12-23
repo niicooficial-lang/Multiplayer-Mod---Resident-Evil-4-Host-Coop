@@ -80,10 +80,18 @@ re.on_frame(function()
         if not (cm and cm:call("getPlayerContextRef")) then anterior = {}; return end
         -- o que o parceiro destrancou
         local r = coop_ler_remoto and coop_ler_remoto() or json.load_file("coop/remote.json")
-        if ligado and r and r.pt then
-            for _, n in ipairs(r.pt) do
-                if type(n) == "string" and not abertas[n] and not ignoradas[n] then abertas[n] = true; salvar(); L("parceiro destrancou " .. n) end
+        -- correcao auditoria: lista validada (tabela, nome texto de ate 128 letras), no maximo 512 entradas
+        -- lidas e 200 portas novas por tick; o salvar() sai do laco e roda uma vez so, se algo foi adicionado
+        if ligado and r and type(r.pt) == "table" then
+            local novas, n_pt = 0, math.min(#r.pt, 512)
+            for i = 1, n_pt do
+                local n = r.pt[i]
+                if novas < 200 and type(n) == "string" and #n <= 128 and not abertas[n] and not ignoradas[n] then
+                    abertas[n] = true; novas = novas + 1
+                    L("parceiro destrancou " .. n)
+                end
             end
+            if novas > 0 then salvar() end
         end
         local scene = sdk.call_native_func(sdk.get_native_singleton("via.SceneManager"), sdk.find_type_definition("via.SceneManager"), "get_CurrentScene()")
         local comps = scene:call("findComponents(System.Type)", sdk.typeof("chainsaw.GmDoor"))

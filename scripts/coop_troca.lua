@@ -32,8 +32,12 @@ local corpo_end, pasta_end = nil, nil
 local escondidas = {}     -- endereco -> nome das pecas do Leon que este script escondeu (para mostrar de novo)
 -- o que este script mudou no Leon fica tambem num arquivo: se os scripts forem reiniciados no meio,
 -- a proxima vez desfaz (senao o Leon ficava invisivel e as armas fora do lugar)
-local pendente = json.load_file("coop/troca_estado.json")
-if type(pendente) ~= "table" or (not next(pendente.esc or {}) and not next(pendente.itens or {})) then pendente = nil end
+-- correcao auditoria: o arquivo e escrito por este script e pode chegar meio escrito: le so se
+-- for tabela com esc e itens (as duas coisas que restaurar_pendente le) em forma de tabela
+local ok_estado, estado_lido = pcall(json.load_file, "coop/troca_estado.json")
+local pendente = ok_estado and type(estado_lido) == "table" and estado_lido or nil
+if pendente and (type(pendente.esc) ~= "table" or type(pendente.itens) ~= "table"
+    or (not next(pendente.esc) and not next(pendente.itens))) then pendente = nil end
 local msg, msg_cor = nil, nil
 local salvar_estado = nil
 local falhou = {}         -- personagem que nao carregou neste jogo

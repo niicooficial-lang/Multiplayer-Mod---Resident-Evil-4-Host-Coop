@@ -110,7 +110,7 @@ Requirements: Windows 10 or 11 with .NET Framework 4.x (it comes with Windows; t
 
 4. The exe is written to `dist/RE4Coop-v80.exe`.
 
-Compared with the 1.0 release (`RE4Coop-v71.exe`), the embedded files changed as listed in "Changes" above.
+Compared with the 1.0 release (`RE4Coop-v73.exe`), the embedded files changed as listed in "Changes" above.
 
 `build.ps1` only calls `csc.exe` with the two C# files and embeds the 16 Lua scripts and
 `dinput8.dll` as resources. The same command by hand:

@@ -93,7 +93,7 @@ static class Receptor
     static long contador;
 
     // grava inteiro num arquivo temporario e troca de nome por cima do certo. Se o jogo estiver lendo naquela hora
-    // (a troca falha enquanto o arquivo esta aberto), tenta de novo a cada 1 ms; depois de 15 tentativas grava direto.
+    // (a troca falha enquanto o arquivo esta aberto), tenta de novo a cada 1 ms; depois de 30 tentativas grava direto.
     public static bool GravarInteiro(string arq, byte[] p)
     {
         string tmp = arq + ".tmp";

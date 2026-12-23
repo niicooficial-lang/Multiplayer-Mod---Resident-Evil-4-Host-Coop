@@ -137,6 +137,8 @@ hook_arco("update()", false)
 
 -- 2) o parceiro jogou: o seu jogo joga a mesma granada
 local function jogar(ev)
+    -- correcao auditoria: so entra granada que veio como tabela montada
+    if type(ev) ~= "table" then return end
     local w, p, q = ev[2], ev[3], ev[4]
     local lista = minhas_granadas()
     local g = nil
@@ -187,13 +189,18 @@ re.on_frame(function()
         local r = coop_ler_remoto()
         local lista = r and r.gr
         if type(lista) ~= "table" or #lista == 0 then return end
-        local maior = lista[#lista][1] or 0
+        -- correcao auditoria: o ultimo item pode nao ser tabela (pacote escrito por outro processo)
+        local ultimo = lista[#lista]
+        local maior = (type(ultimo) == "table" and tonumber(ultimo[1])) or 0
         -- os numeros comecam pela hora em que o script carregou, entao so voltam se o relogio do parceiro mudou
         if not ultimo_n or maior < ultimo_n then ultimo_n = 0 end
+        local jogadas = 0
         for _, ev in ipairs(lista) do
-            if type(ev) == "table" and ev[1] and ev[1] > ultimo_n then
+            if type(ev) == "table" and type(ev[1]) == "number" and ev[1] > ultimo_n then
+                -- correcao auditoria: no maximo 4 granadas por quadro; as que sobram vao no proximo
+                if jogadas >= 4 then break end
                 ultimo_n = ev[1]
-                if ligado and type(ev[3]) == "table" and type(ev[4]) == "table" then jogar(ev) end
+                if ligado and type(ev[3]) == "table" and type(ev[4]) == "table" then jogar(ev); jogadas = jogadas + 1 end
             end
         end
         txt = string.format("granadas do parceiro: %d jogadas aqui, %d falharam", feitas, falhas)

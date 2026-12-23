@@ -325,8 +325,12 @@ re.on_frame(function()
     if agora and not antes then aberto = not aberto end
     antes = agora
     if (quadro + 22) % 30 == 0 then -- v53: desencontrado das outras tarefas periodicas
-        st = json.load_file("coop/status.json")
-        pj = json.load_file("coop/ping.json")
+        -- correcao auditoria: o RE4Coop.exe grava esses arquivos enquanto o jogo le; arquivo meio
+        -- escrito nao pode derrubar o quadro, e em falha fica o valor que ja estava
+        local ok1, st2 = pcall(json.load_file, "coop/status.json")
+        if ok1 and type(st2) == "table" then st = st2 end
+        local ok2, pj2 = pcall(json.load_file, "coop/ping.json")
+        if ok2 and type(pj2) == "table" then pj = pj2 end
     end
     if not aberto then return end
 
