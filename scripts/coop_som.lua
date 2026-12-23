@@ -756,7 +756,8 @@ re.on_frame(function()
         if not visivel then parceiro_go = nil; ultimo_n = maior; return end
         local tocou = 0
         for _, ev in ipairs(lista) do
-            if type(ev) == "table" and ev[1] and ev[1] > ultimo_n then
+            -- correcao auditoria: mesmo guard dos irmaos (granadas/armadilhas/animais): ev[1] torto nao compara
+            if type(ev) == "table" and type(ev[1]) == "number" and ev[1] > ultimo_n then
                 ultimo_n = ev[1]
                 if tocou < 12 then evento(p2, ev); tocou = tocou + 1 end
             end

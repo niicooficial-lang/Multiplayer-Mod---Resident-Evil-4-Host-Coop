@@ -78,7 +78,10 @@ end
 
 function coop_ir_ate_parceiro()
     local r = coop_ler_remoto and coop_ler_remoto()
-    if not (r and r.x) then avisar(TR("Ir ate o parceiro: sem dados dele", "Go to partner: no data from your partner"), 3, 0xFF5A5AE6); return end
+    -- correcao auditoria: x/y/z precisam ser numeros (Vector3f.new estouraria dentro do pcall do teleportar)
+    if not (r and type(r.x) == "number" and type(r.y) == "number" and type(r.z) == "number") then
+        avisar(TR("Ir ate o parceiro: sem dados dele", "Go to partner: no data from your partner"), 3, 0xFF5A5AE6); return
+    end
     -- correcao auditoria (M5): visto_em so muda quando chega um pacote com t novo (posicao.lua);
     -- remote.json congelado ha 3 s = exe ou parceiro parados, teleportar para posicao velha errado
     if not (visto_em and os.clock() - visto_em < 3) then

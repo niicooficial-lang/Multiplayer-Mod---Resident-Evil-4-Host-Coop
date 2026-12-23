@@ -8,7 +8,7 @@ local cache_res = {}
 -- v74: previsao do movimento (velocidade do parceiro) e relogios da suavizacao por tempo
 local seq_clone, alvo_t, alvo_chegou, vel, ping_ms, relogio_clone, relogio_pose = nil, nil, nil, nil, 0, nil, nil
 -- correcao auditoria: pecas invalidas do pacote sao puladas; contador para o aviso (1 a cada 5 s no maximo)
-local invalidas, invalidas_em = 0, -10000
+local invalidas, invalidas_em, invalida_ex = 0, -10000, nil
 
 local function L(m) log.info("[coop_clone] " .. m) end
 local function tenta(o, n, ...) local a = {...}; local ok, r = pcall(function() return o:call(n, table.unpack(a)) end); if not ok then L(n .. " falhou: " .. tostring(r)) return nil end; return r end
@@ -429,14 +429,19 @@ re.on_frame(function()
                     for i = 1, math.min(#r.v, 64) do
                         local p = r.v[i]
                         -- correcao auditoria: cada peca vem do parceiro; entrada torta e pulada, a lista boa continua
-                        if peca_ok(p) then v[#v + 1] = p else invalidas = invalidas + 1 end
+                        if peca_ok(p) then v[#v + 1] = p else
+                            invalidas = invalidas + 1
+                            -- primeiro caminho recusado fica no log: se o formato real do jogo for outro,
+                            -- o parceiro ficaria invisivel e este log e a unica pista (ver M3 da auditoria)
+                            if not invalida_ex then invalida_ex = type(p) == "table" and tostring(p.m) or type(p) end
+                        end
                     end
                     visual_remoto = v
                     -- correcao auditoria: aviso das pecas invalidas no maximo 1 vez a cada 5 s
                     if invalidas > 0 and os.clock() - invalidas_em > 5 then
                         invalidas_em = os.clock()
-                        L("pecas invalidas puladas: " .. invalidas)
-                        invalidas = 0
+                        L("pecas invalidas puladas: " .. invalidas .. " (exemplo: " .. tostring(invalida_ex) .. ")")
+                        invalidas, invalida_ex = 0, nil
                     end
                 end
                 if type(r.t) == "number" and r.t ~= ultimo_t_clone then ultimo_t_clone, visto_clone = r.t, os.clock() end

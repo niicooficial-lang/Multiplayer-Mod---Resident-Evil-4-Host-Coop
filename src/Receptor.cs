@@ -18,6 +18,7 @@ static class Receptor
     public static volatile bool Hospedando;      // hospedar: o parceiro e quem mandar pacote primeiro
     public static long Ignorados;                // pacotes de terceiros descartados
     public static string IgnoradosDe = "";       // endereco do ultimo terceiro descartado
+    static long ultimoParceiro;                  // ultima vez que o parceiro fixado mandou QUALQUER coisa
     static long[] pingT0s = new long[8];         // eco do NOSSO relogio dos ultimos PINGs enviados
     static int pingT0i;
     static int ultLogRede;
@@ -70,20 +71,44 @@ static class Receptor
             try
             {
                 byte[] p = udp.Receive(ref de);
-                // correcao auditoria: so aceita pacotes do parceiro. No host adota so o PRIMEIRO remetente
-                // (depois fica fixado); no join o destino ja vem configurado. Terceiro e descartado aqui,
-                // antes de virar remote.json (antes qualquer um injetava estado do "parceiro" no jogo).
+                // correcao auditoria: so aceita pacotes do parceiro. No host adota um endpoint (que
+                // precisa ser JSON de dados, nao PING de scanner) e consegue se recuperar se o parceiro
+                // sumir; no join o destino ja vem configurado. Terceiro e descartado aqui, antes de
+                // virar remote.json (antes qualquer um injetava estado do "parceiro" no jogo).
+                bool json = p.Length > 12 && p[0] == (byte)'{';
                 if (destino == null)
                 {
-                    if (!Hospedando) continue;
+                    if (!Hospedando || !json) continue; // so pacote de dados vira parceiro (PING/PONG de scanner nao)
                     destino = new IPEndPoint(de.Address, de.Port);
+                    ultimoParceiro = relogio.ElapsedMilliseconds;
                     Ignorados = 0; IgnoradosDe = "";
                     Console.WriteLine("parceiro conectado: " + de.Address);
                 }
-                else if (!destino.Equals(de))
+                else if (!destino.Address.Equals(de.Address))
                 {
-                    Ignorados++; IgnoradosDe = de.Address.ToString();
-                    continue;
+                    // so o ENDERECO importa (nao a porta): NAT pode reescrever a porta de origem do
+                    // parceiro. Se o parceiro fixado nao manda NADA ha mais de 3 s (morreu ou mudou de
+                    // IP), um pacote de DADOS de outro endereco re-adota; senao e terceiro e cai fora.
+                    long mudo = relogio.ElapsedMilliseconds - ultimoParceiro;
+                    if (Hospedando && json && mudo > 3000)
+                    {
+                        destino = new IPEndPoint(de.Address, de.Port);
+                        ultimoParceiro = relogio.ElapsedMilliseconds;
+                        Ignorados = 0; IgnoradosDe = "";
+                        Console.WriteLine("parceiro re-adotado (o anterior sumiu ha " + mudo / 1000 + " s): " + de.Address);
+                    }
+                    else
+                    {
+                        Ignorados++; IgnoradosDe = de.Address.ToString();
+                        continue;
+                    }
+                }
+                else
+                {
+                    // mesmo endereco: registra vida e atualiza a porta (restart do exe do parceiro
+                    // mudou o mapeamento; sem isso os dados iam para a porta morta, sem auto-cura)
+                    ultimoParceiro = relogio.ElapsedMilliseconds;
+                    if (destino.Port != de.Port) destino = new IPEndPoint(de.Address, de.Port);
                 }
                 if (Comeca(p, "PING"))
                 {

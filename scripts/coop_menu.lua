@@ -155,7 +155,7 @@ local function aba_conexao()
     imgui.same_line()
     if imgui.button(TR("  Hospedar  ", "  Host  ") .. "##b_hospedar") and exe_vivo() then pedir({ modo = "hospedar" }) end
     imgui.same_line()
-    if imgui.button(TR("  Desconectar  ", "  Disconnect  ") .. "##b_parar") then pedir({ modo = "parar" }) end
+    if imgui.button(TR("  Desconectar  ", "  Disconnect  ") .. "##b_parar") and exe_vivo() then pedir({ modo = "parar" }) end
 end
 
 local function aba_jogadores()
